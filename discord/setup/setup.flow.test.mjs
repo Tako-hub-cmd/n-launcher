@@ -77,7 +77,7 @@ function fakeDiscord() {
     if ((m = path.match(/^\/channels\/(\d+)\/messages$/))) {
       const list = (s.messages[m[1]] ??= []);
       if (method === 'GET') return json([...list].reverse());
-      const msg = { id: id(), content: body.content, author: { id: 'bot' } }; list.push(msg);
+      const msg = { id: id(), content: body.content, components: body.components, author: { id: 'bot' } }; list.push(msg);
       if (s.flaky.lostMessage === m[1]) { s.flaky.lostMessage = null; throw new TypeError('fetch failed'); }
       return json(msg);
     }
@@ -85,7 +85,7 @@ function fakeDiscord() {
       const list = (s.messages[m[1]] ??= []);
       const msg = list.find((x) => x.id === m[2]);
       if (!msg) return json({ message: 'Unknown Message' }, 404);
-      if (method === 'PATCH') { msg.content = body.content; return json(msg); }
+      if (method === 'PATCH') { msg.content = body.content; msg.components = body.components; return json(msg); }
       s.messages[m[1]] = list.filter((x) => x.id !== m[2]); return json(null, 204);
     }
     if ((m = path.match(/^\/channels\/(\d+)\/pins\/(\d+)$/))) { s.pins[m[1]] = m[2]; return json(null, 204); }
@@ -183,6 +183,101 @@ test('plan, apply, re-apply and rollback against a fake server', async () => {
     console.log = log;
     process.exit = realExit;
   }
+});
+
+// Harness for the ticket tests: shares the state dir of the first run, fresh fake server each time.
+async function ticketHarness(botPermissions) {
+  process.env.NEXUS_SETUP_STATE_DIR ??= mkdtempSync(join(tmpdir(), 'nexus-setup-'));
+  process.env.DISCORD_BOT_TOKEN = 'test-token';
+  delete process.env.GUILD_ID;
+  const { s, fetch } = fakeDiscord();
+  s.flaky = {};
+  if (botPermissions !== undefined) s.guild.roles.find((r) => r.id === '299').permissions = String(botPermissions);
+  globalThis.fetch = fetch;
+  const realExit = process.exit;
+  process.exit = (code) => { throw new Error(`exit ${code}`); };
+  const log = console.log;
+  const out = [];
+  console.log = (...a) => out.push(a.join(' '));
+  const { main } = await import('./setup.mjs');
+  const run = async (...argv) => { process.argv = ['node', 'setup.mjs', ...argv]; out.length = 0; await main(); return out.join('\n'); };
+  const restore = () => { console.log = log; process.exit = realExit; };
+  return { s, run, restore };
+}
+
+const BIT = (n) => 1n << BigInt(n);
+const BASE = BIT(11) | BIT(13) | BIT(16) | BIT(43); // send, manage messages, history, create expressions
+const THREADS = BIT(34) | BIT(36) | BIT(38);
+const MENTION_ALL = BIT(17);
+
+test('tickets post carries the open button', async () => {
+  const { s, run, restore } = await ticketHarness();
+  try {
+    await run('--only', 'emojis,posts', '--apply');
+    const last = () => s.messages['305'].at(-1);
+    const button = [{ type: 1, components: [{ type: 2, style: 1, custom_id: 'ticket:open', label: 'Ticket öffnen' }] }];
+    assert.deepEqual(last().components, button);
+    assert.match(last().content, /Lizenz kaufen/);
+    assert.match(last().content, /Support/);
+    assert.match(last().content, /privat/);
+    assert.equal(s.messages['305'].slice(0, -1).filter((m) => m.components).length, 0, 'only the last message has the button');
+
+    // Second run edits in place; the button is sent again with the PATCH.
+    const count = s.messages['305'].length;
+    const id = last().id;
+    for (const m of s.messages['305']) m.components = undefined;
+    await run('--only', 'posts', '--apply');
+    assert.equal(s.messages['305'].length, count, 'no new message');
+    assert.equal(last().id, id);
+    assert.deepEqual(last().components, button);
+    assert.ok(s.calls.includes(`PATCH /channels/305/messages/${id}`));
+    await run('--rollback', '--apply');
+  } finally { restore(); }
+});
+
+test('plan warns about missing thread permissions', async () => {
+  const { s, run, restore } = await ticketHarness(BASE | MENTION_ALL);
+  try {
+    const plan = await run('--post');
+    assert.match(plan, /Private Threads erstellen/);
+    assert.match(plan, /In Threads senden/);
+    assert.match(plan, /Threads verwalten/);
+    assert.match(plan, /○\s+Beitrag in #tickets/, 'the post is still planned');
+    assert.ok(!s.calls.some((c) => !c.startsWith('GET')), 'plan must only read');
+  } finally { restore(); }
+  const one = await ticketHarness(BASE | MENTION_ALL | THREADS & ~BIT(36));
+  try {
+    const plan = await one.run('--post');
+    assert.match(plan, /Private Threads erstellen/);
+    assert.doesNotMatch(plan, /In Threads senden|Threads verwalten/);
+  } finally { one.restore(); }
+  const full = await ticketHarness(BASE | MENTION_ALL | THREADS);
+  try {
+    assert.doesNotMatch(await full.run('--post'), /Warnung/);
+  } finally { full.restore(); }
+  const admin = await ticketHarness();
+  try {
+    assert.doesNotMatch(await admin.run('--post'), /Warnung/, 'administrator has every permission');
+  } finally { admin.restore(); }
+});
+
+test('plan warns when team roles cannot be mentioned', async () => {
+  const { s, run, restore } = await ticketHarness(BASE | THREADS);
+  try {
+    const plan = await run('--post');
+    assert.match(plan, /Warnung[^\n]*Team/);
+    assert.match(plan, /Warnung[^\n]*Admin/);
+    assert.match(plan, /○\s+Beitrag in #tickets/, 'the post is still planned');
+    s.guild.roles.find((r) => r.name === 'Team').mentionable = true;
+    assert.doesNotMatch(await run('--post'), /Warnung[^\n]*Team/);
+    assert.match(await run('--post'), /Warnung[^\n]*Admin/);
+    s.guild.roles.find((r) => r.name === 'Admin').mentionable = true;
+    assert.doesNotMatch(await run('--post'), /Warnung/);
+  } finally { restore(); }
+  const bit = await ticketHarness(BASE | THREADS | MENTION_ALL);
+  try {
+    assert.doesNotMatch(await bit.run('--post'), /Warnung/, 'the mention-all permission is enough');
+  } finally { bit.restore(); }
 });
 
 test('a GUILD_ID from another project aborts before any request', async () => {
