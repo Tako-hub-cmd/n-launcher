@@ -72,6 +72,24 @@ export function makeGlyphs(sw = 2) {
     bell:     p('M6 16.5v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z') + p('M10.2 21a2 2 0 0 0 3.6 0', A),
     lock:     rect(5, 11, 14, 10, 2) + p('M8 11V7.5a4 4 0 0 1 8 0V11') + dot(12, 16, A, 1.5),
 
+    // --- redesign 2: community channels, prices, list styling -----------------
+    chat:     p('M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9.5L6 20v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z')
+            + dot(8, 10, A, 1.3) + dot(12, 10, A, 1.3) + dot(16, 10, A, 1.3),
+    voice:    p('M4 9.5h3.5L12 5.5v13l-4.5-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z')
+            + p('M15.5 9a4 4 0 0 1 0 6', A) + p('M18.5 6.5a7.5 7.5 0 0 1 0 11', A),
+    idea:     p('M9 17v-1.2c0-1-.6-1.8-1.4-2.6A6 6 0 1 1 16.4 13.2c-.8.8-1.4 1.6-1.4 2.6V17Z')
+            + p('M9.5 20.5h5') + p('M10.5 11l1.5 1.5 1.5-1.5', A),
+    euro:     circ(12, 12, 9) + p('M15.6 8.6A4.5 4.5 0 1 0 15.6 15.4', A) + p('M7.5 10.8h5.5M7.5 13.2h5.5', A),
+    star:     p('M12 3l2.7 5.6 6.1.8-4.4 4.3 1.1 6.1L12 16.9l-5.5 2.9 1.1-6.1-4.4-4.3 6.1-.8Z') + dot(12, 12.2, A, 1.6),
+    user:     circ(12, 8, 4) + p('M4.5 20.5a7.5 7.5 0 0 1 15 0') + dot(12, 8, A, 1.3),
+    calendar: rect(3, 5, 18, 16, 2) + p('M3 10h18M8 3v4M16 3v4') + rect(7.5, 13.5, 3.5, 3.5, 0.8, A),
+    dot:      `<path d="M12 6.5L17.5 12 12 17.5 6.5 12Z" fill="${A}"/>`,
+    // Step badges: red disc, light digit. Used for numbered how-to lists (1-4).
+    one:      `<circle cx="12" cy="12" r="10" fill="${A}"/>` + p('M10 8.6l2.6-1.8v10.4'),
+    two:      `<circle cx="12" cy="12" r="10" fill="${A}"/>` + p('M9 9.4a3 3 0 1 1 5.3 1.9L9 17.2h6'),
+    three:    `<circle cx="12" cy="12" r="10" fill="${A}"/>` + p('M9.2 6.8h5.6l-3.2 3.8a3.3 3.3 0 1 1-2.6 5.4'),
+    four:     `<circle cx="12" cy="12" r="10" fill="${A}"/>` + p('M13.6 17.2V6.8L8.4 13.8h7.2'),
+
     // --- role icons (not emojis) -------------------------------------------
     role_admin:  p('M3.5 17.5L4.5 7.5 9 11.5 12 5l3 6.5 4.5-4L20.5 17.5Z', A) + p('M4.5 21h15', A),
     role_team:   p('M12 3l8 3v5.5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6Z'),
@@ -93,6 +111,8 @@ export const EMOJI = [
   'ban', 'unban', 'arrow',
   // redesign 2026-12: sales, releases, announcements
   'announce', 'cart', 'clock', 'lifetime', 'shield', 'new', 'fix', 'bell', 'lock',
+  // redesign 2: community channels, prices, list styling, step badges
+  'chat', 'voice', 'idea', 'euro', 'star', 'user', 'calendar', 'dot', 'one', 'two', 'three', 'four',
 ];
 
 // Not a line glyph: the Nexus mark itself as an emoji (rendered in scenes.mjs).

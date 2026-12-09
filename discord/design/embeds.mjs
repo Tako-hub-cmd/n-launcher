@@ -119,10 +119,10 @@ function willkommen() {
     description: 'Nexus ist der Launcher für deine DMA-Karte. Lizenz, Download und Support findest du hier, alles an einem Ort.',
     fields: [
       { name: 'In vier Schritten startklar', value: lines(
-        `${e('nx_rules')} **1** Regeln lesen: ${ch('regeln')}`,
-        `${e('nx_download')} **2** Launcher laden: ${ch('download')}`,
-        `${e('nx_cart')} **3** Lizenz per Ticket kaufen: ${ch('tickets')}`,
-        `${e('nx_key')} **4** Im Launcher mit Discord anmelden und unter **Lizenz einlösen** den Schlüssel eingeben`,
+        `${e('nx_one')} **Regeln lesen** · ${ch('regeln')}`,
+        `${e('nx_two')} **Launcher laden** · ${ch('download')}`,
+        `${e('nx_three')} **Lizenz kaufen** · per Ticket in ${ch('tickets')}`,
+        `${e('nx_four')} **Einlösen** · im Launcher mit Discord anmelden, dann **Lizenz einlösen**`,
       ) },
       { name: 'Gut zu wissen', value: lines(
         `${e('nx_info')} Der Launcher startet nur, solange du auf diesem Server bist.`,
@@ -159,7 +159,7 @@ const RULES_CONDUCT = [
 // Rule text sits in the field name (plain text, no mentions or emojis there); the reason in the value.
 function regeln() {
   let n = 0;
-  const field = ([rule, why]) => ({ name: `${++n} · ${rule}`, value: why });
+  const field = ([rule, why]) => ({ name: `${++n} · ${rule}`, value: `${e('nx_dot')} ${why}` });
   return pack([
     {
       color: COLOR.graphite,
@@ -284,15 +284,15 @@ function tickets() {
     title: 'Lizenz kaufen oder Hilfe bekommen',
     description: 'Drück auf **Ticket öffnen** und wähle, worum es geht. Es entsteht ein privater Thread, den nur du und das Team sehen. Pro Art ist ein Ticket gleichzeitig offen.',
     fields: [
-      ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${t.span} · **${PRICES[t.key]}**`, inline: true })),
-      { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
+      ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${t.span}\n${e('nx_euro')} **${PRICES[t.key]}**`, inline: true })),
+      { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel\n${e('nx_star')} Restzeit bleibt`, inline: true },
       { name: 'So läuft der Kauf', value: lines(
-        `**1** Ticket öffnen, **Lizenz kaufen** wählen und die Laufzeit nennen`,
-        `**2** Bezahlung mit dem Team im Ticket klären`,
-        `**3** Der Schlüssel kommt ins Ticket`,
-        `**4** Im Launcher einlösen. Erst dann startet die Laufzeit.`,
+        `${e('nx_one')} Ticket öffnen, **Lizenz kaufen** wählen, Laufzeit nennen`,
+        `${e('nx_two')} Bezahlung mit dem Team im Ticket klären`,
+        `${e('nx_three')} Dein Schlüssel kommt ins Ticket`,
+        `${e('nx_four')} Im Launcher einlösen, erst dann startet die Laufzeit`,
       ) },
-      { name: 'Support', value: `Wähle **Support**, nenne den Fehlercode und häng dein Log an. Die Codes stehen in ${ch('fehlercodes')}.` },
+      { name: 'Support', value: `${e('nx_support')} Wähle **Support**, nenne den Fehlercode und häng dein Log an. Die Codes stehen in ${ch('fehlercodes')}.` },
     ],
   }], {
     area: 'Tickets',
@@ -325,7 +325,7 @@ function download({ version = v('version'), released = v('released'), size = v('
       title: 'Lizenzen und Preise',
       description: `Die Laufzeit startet beim Einlösen. Kauf per Ticket in ${ch('tickets')}.`,
       fields: [
-        ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${price(t.key)}`, inline: true })),
+        ...TIERS.map((t) => ({ name: t.label, value: `${e('nx_euro')} **${price(t.key)}**`, inline: true })),
         { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
       ],
     },
@@ -364,7 +364,7 @@ function downloadSoon({ prices = PRICES } = {}) {
       title: 'Lizenzen und Preise',
       description: `Die Laufzeit startet beim Einlösen. Kauf per Ticket in ${ch('tickets')}.`,
       fields: [
-        ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${prices[t.key]}`, inline: true })),
+        ...TIERS.map((t) => ({ name: t.label, value: `${e('nx_euro')} **${prices[t.key]}**`, inline: true })),
         { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
       ],
     },

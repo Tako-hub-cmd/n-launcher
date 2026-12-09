@@ -81,11 +81,11 @@ export const CATEGORIES = [
     key: 'COMMUNITY', name: '✦ COMMUNITY',
     channels: [
       { key: 'chat', name: '💬・chat', type: 'text', post: null,
-        topic: KUNDE_AUTO ? '{{e:nx_support}} Austausch unter Kunden · für Support bitte ein Ticket öffnen.'
-          : '{{e:nx_support}} Austausch in der Community · für Support bitte ein Ticket öffnen.',
+        topic: KUNDE_AUTO ? '{{e:nx_chat}} Austausch unter Kunden · für Support bitte ein Ticket öffnen.'
+          : '{{e:nx_chat}} Austausch in der Community · für Support bitte ein Ticket öffnen.',
         access: COMMUNITY_ACCESS },
       { key: 'vorschlaege', name: '📮・vorschläge', type: 'forum', post: null,
-        topic: '{{e:nx_new}} Ein Beitrag pro Idee · das Team markiert, was eingeplant ist.',
+        topic: '{{e:nx_idea}} Ein Beitrag pro Idee · das Team markiert, was eingeplant ist.',
         access: COMMUNITY_ACCESS },
       // Voice channels have no topic; the old "🎧・Lounge" is adopted by name.
       { key: 'lounge', name: '🔊・lounge', type: 'voice', post: null, topic: '',

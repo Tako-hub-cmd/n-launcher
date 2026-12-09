@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fakeDiscord, harness, GUILD } from './fake-discord.mjs';
 import { STRUCTURE_CHANNELS, STRUCTURE, overwritesFor, plainName, matchStructure, planOld, findByFooter, P, mergeOverwrites, wranglerValues } from './redesign.mjs';
 import { KUNDE_AUTO } from '../design/structure.mjs';
-import { parseArgs, RELEASE_CHANNEL_ID } from './lib.mjs';
+import { parseArgs, RELEASE_CHANNEL_ID, EMOJI_NAMES } from './lib.mjs';
 import { statePaths } from './setup.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'nexus-redesign-'));
@@ -203,7 +203,7 @@ test('dry run never writes and lists what would be deleted', async () => {
   assert.deepEqual(writes(fake.s.calls), [], 'plan must only read');
   assert.ok(!existsSync(join(dir, 'applied.json')), 'no journal written');
   assert.ok(plan.includes(`Journal und Sicherungen: ${dir}\n`), 'the plan names the state directory');
-  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 36, Sticker 5, Kanäle 19, Bilder 3, Beiträge 7\n/);
+  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 48, Sticker 5, Kanäle 19, Bilder 3, Beiträge 7\n/);
   assert.match(plan, /WIRD GELÖSCHT — 4 alte Kanäle und Kategorien.*nur mit --apply --delete-old/);
   assert.ok(plan.indexOf('WIRD GELÖSCHT') > plan.indexOf('Beiträge (angeheftet)'), 'deletion is the last section');
   assert.match(plan, /Nachrichten und Threads lassen sich NICHT sichern/);
@@ -265,13 +265,13 @@ test('apply without --delete-old builds the structure, posts embeds and deletes 
   assert.equal(roleCreates.length, 2);
   assert.ok(roleCreates.every(([, , b]) => !('icon' in b)), 'roles are created without an icon; the icon is its own PATCH');
   assert.ok(s.bodies.some(([m, p, b]) => m === 'PATCH' && p === `/guilds/${GUILD}/roles/${role(s, 'Kunde').id}` && b.icon));
-  assert.match(out, /Schreibende Schritte in diesem Lauf \(höchstens\): Rollen \d+, Emojis 36/);
+  assert.match(out, /Schreibende Schritte in diesem Lauf \(höchstens\): Rollen \d+, Emojis 48/);
   assert.ok(out.indexOf('Schreibende Schritte in diesem Lauf') < out.indexOf('✓'), 'summary before the first write');
   assert.ok(role(s, 'Benachrichtigungen'));
   assert.equal(role(s, 'Admin').color, 0xE8202F);
   assert.ok(role(s, 'Admin').icon);
   assert.ok(role(s, 'Member'));
-  assert.equal(s.emojis.length, 36);
+  assert.equal(s.emojis.length, EMOJI_NAMES.length);
 
   // Permissions: #tickets threads only for @everyone, #chat open to members, bot allowed everywhere.
   const ow = (name, id) => byName(s, name)[0].permission_overwrites.find((o) => o.id === id);

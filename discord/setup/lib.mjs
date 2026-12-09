@@ -11,6 +11,8 @@ export const EMOJI_NAMES = [
   'esp', 'aimbot', 'radar', 'chest', 'patch', 'ban', 'unban', 'arrow',
   // Redesign 2026-12 (discord/design/).
   'nexus', 'announce', 'cart', 'clock', 'lifetime', 'shield', 'new', 'fix', 'bell', 'lock',
+  // Redesign 2: community channels, prices, list styling, step badges.
+  'chat', 'voice', 'idea', 'euro', 'star', 'user', 'calendar', 'dot', 'one', 'two', 'three', 'four',
 ].map((n) => `nx_${n}`);
 
 export const STICKERS = [
