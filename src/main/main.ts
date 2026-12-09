@@ -52,13 +52,17 @@ function lockDownSession(apiHost: string): void {
 
   // Allow only local files, DevTools, and HTTPS to the single configured API host.
   // Every other destination is cancelled and logged.
-  const apiPrefix = `https://${apiHost}/`;
+  // URL.hostname is used so port variations (:8787), missing paths, and userinfo
+  // are all handled correctly without false positives from prefix matching.
   ses.webRequest.onBeforeRequest((details, callback) => {
     const { url } = details;
-    const allowed =
-      url.startsWith('file://') ||
-      url.startsWith('devtools://') ||
-      url.startsWith(apiPrefix);
+    let allowed = url.startsWith('file://') || url.startsWith('devtools://');
+    if (!allowed) {
+      try {
+        const parsed = new URL(url);
+        allowed = parsed.protocol === 'https:' && parsed.hostname === apiHost;
+      } catch { /* malformed URL — deny */ }
+    }
     if (!allowed) console.warn(`[netz-sperre] blockiert: ${url}`);
     callback({ cancel: !allowed });
   });

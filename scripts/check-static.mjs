@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises';
 
 const read = p => readFile(p, 'utf8');
+const { apiHost } = JSON.parse(await read('loader/api/network.json'));
 const results = [];
 const check = (name, ok, detail = '') => results.push({ name, ok, detail });
 
@@ -25,14 +26,22 @@ const csp = cspMatch?.[1] ?? '';
 check('CSP vorhanden', csp.length > 0);
 check('CSP ohne unsafe-*', !/unsafe-/.test(csp), csp);
 check("CSP default-src 'none'", /default-src 'none'/.test(csp));
-check("CSP connect-src 'none'", /connect-src 'none'/.test(csp));
-check('CSP ohne Fremd-Hosts', !/https?:|wss?:|\*/.test(csp));
+check('CSP connect-src = konfigurierter Host',
+  new RegExp(`connect-src https://${apiHost.replace(/\./g, '\\.')}(?:[; "]|$)`).test(csp), csp);
+check('CSP ohne unerwartete Fremd-Hosts',
+  !csp.split(';').filter(d => !d.trim().startsWith('connect-src')).some(d => /https?:|wss?:|\*/.test(d)),
+  csp);
 
 // HTML/CSS: nothing that would need an exception
 check('HTML: keine style-Attribute', !/\sstyle\s*=/.test(html));
 check('HTML: keine Inline-Skripte', !/<script(?![^>]*\bsrc=)[^>]*>/.test(html));
 check('HTML: keine Inline-Handler', !/\son[a-z]+\s*=/.test(html));
-check('HTML/CSS: keine Remote-Ressourcen', !/https?:\/\//.test(html.replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '')) && !/https?:\/\//.test(css));
+// Strip the CSP <meta> tag before checking for remote resources — the policy string
+// legitimately contains https:// (the allowed API host) but loads nothing itself.
+const htmlNoMeta = html.replace(/<meta[^>]+Content-Security-Policy[^>]*>/i, '');
+check('HTML/CSS: keine Remote-Ressourcen',
+  !/https?:\/\//.test(htmlNoMeta.replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '')) &&
+  !/https?:\/\//.test(css));
 check('CSS: kein @import', !/@import/.test(css));
 
 // Preload: only electron is required
