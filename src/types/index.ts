@@ -45,6 +45,14 @@ export interface ServiceError {
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ServiceError };
 
+export type LicenceStatus = 'none' | 'active' | 'expired' | 'revoked' | 'hwid_mismatch';
+
+/** Whole days left until `expiresAt` (unix seconds), rounded up; null = lifetime. */
+export function daysLeft(expiresAt: number | null, nowSeconds = Math.floor(Date.now() / 1000)): number | null {
+  if (expiresAt === null) return null;
+  return Math.max(0, Math.ceil((expiresAt - nowSeconds) / 86400));
+}
+
 export type CheckId = 'platform' | 'dll' | 'ftdi' | 'leechcore' | 'fpga' | 'firmware';
 export type CheckStatus = 'pending' | 'running' | 'pass' | 'fail';
 
@@ -98,7 +106,8 @@ export interface AppState {
   license: { text: string; error: string };
   preflight: { text: string; checks: PreflightCheck[]; failed: boolean };
   download: DownloadProgress & { text: string };
-  ready: { text: string; expiresInDays: number };
+  /** null = lifetime licence. */
+  ready: { text: string; expiresInDays: number | null };
   error: ErrorView | null;
   dev: { enabled: boolean; scenario: ScenarioName };
 }
@@ -110,8 +119,11 @@ export interface AppState {
 export interface LauncherService {
   boot(onStep: (progress: number, text: string) => void): Promise<Result<void>>;
   login(onStatus: (text: string) => void): Promise<Result<{ user: string }>>;
-  checkGuild(): Promise<Result<{ isMember: boolean; inviteUrl: string }>>;
-  redeem(key: string, hwid: string): Promise<Result<{ expiresInDays: number }>>;
+  checkGuild(): Promise<Result<{ isMember: boolean; inviteUrl: string; licence: { status: LicenceStatus; expiresAt: number | null } }>>;
+  /** expiresInDays null = lifetime. */
+  redeem(key: string, hwid: string): Promise<Result<{ expiresInDays: number | null }>>;
+  /** Opens (or finds) a licence ticket in Discord; url is the thread. */
+  requestLicence(): Promise<Result<{ url: string }>>;
   preflight(onCheck: (check: PreflightCheck) => void, resumeFrom?: CheckId): Promise<Result<void>>;
   download(onProgress: (p: DownloadProgress) => void, signal: AbortSignal): Promise<Result<void>>;
   launch(): Promise<Result<void>>;
@@ -123,6 +135,7 @@ export interface IpcContract {
   'app:login': { args: []; result: void };
   'app:open-invite': { args: []; result: void };
   'app:redeem': { args: [key: string]; result: void };
+  'app:request-licence': { args: []; result: void };
   'app:preflight-retry': { args: []; result: void };
   'app:launch': { args: []; result: void };
   'app:error-retry': { args: []; result: void };
@@ -142,6 +155,7 @@ export interface Bridge {
   login(): Promise<void>;
   openInvite(): Promise<void>;
   redeem(key: string): Promise<void>;
+  requestLicence(): Promise<void>;
   retryPreflight(): Promise<void>;
   launch(): Promise<void>;
   retryFromError(): Promise<void>;

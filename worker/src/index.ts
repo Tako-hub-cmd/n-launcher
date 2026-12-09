@@ -1,7 +1,10 @@
 import { apiError } from './errors.js';
 import { handleCallback, handleLogout, handleRefresh, handleStart } from './routes/auth.js';
+import { handleInteraction } from './routes/interactions.js';
+import { handleRedeem } from './routes/licence.js';
 import { handleHealth } from './routes/health.js';
 import { handleValidate } from './routes/session.js';
+import { handleTicketRequest } from './routes/tickets.js';
 import type { Env } from './types.js';
 
 const CORS_HEADERS = {
@@ -11,7 +14,7 @@ const CORS_HEADERS = {
 };
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // CORS preflight
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -36,6 +39,12 @@ export default {
         response = await handleLogout(request, env);
       } else if (pathname === '/session/validate' && method === 'GET') {
         response = await handleValidate(request, env);
+      } else if (pathname === '/licence/redeem' && method === 'POST') {
+        response = await handleRedeem(request, env);
+      } else if (pathname === '/tickets' && method === 'POST') {
+        response = await handleTicketRequest(request, env);
+      } else if (pathname === '/interactions' && method === 'POST') {
+        response = await handleInteraction(request, env, ctx);
       } else {
         response = Response.json({ ok: false, error: { code: 'E_NOT_FOUND', message: 'Not found' } }, { status: 404 });
       }

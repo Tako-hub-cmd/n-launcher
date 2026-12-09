@@ -9,7 +9,22 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
-let mod, dir;
+// Flow and IPC import Electron; this stub records IPC handlers and opened URLs instead.
+const ELECTRON_STUB = `
+const s = globalThis.__electron ??= { handlers: new Map(), opened: [] };
+export const ipcMain = { handle: (c, fn) => s.handlers.set(c, fn), removeHandler: c => s.handlers.delete(c) };
+export const shell = { openExternal: async url => { s.opened.push(url); } };
+export const app = {};
+`;
+const stubElectron = {
+  name: 'stub-electron',
+  setup(b) {
+    b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }));
+    b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: ELECTRON_STUB, loader: 'js' }));
+  },
+};
+
+let mod, ui, dir;
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'nl-auth-'));
   const out = join(dir, 'bundle.mjs');
@@ -18,10 +33,17 @@ before(async () => {
     bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'error',
   });
   mod = await import(pathToFileURL(out).href);
+  const uiOut = join(dir, 'ui.mjs');
+  await build({
+    stdin: { contents: "export { Flow } from './src/main/flow'; export { registerIpc } from './src/main/ipc';", resolveDir: process.cwd(), loader: 'ts' },
+    bundle: true, platform: 'node', format: 'esm', outfile: uiOut, logLevel: 'error', plugins: [stubElectron],
+  });
+  ui = await import(pathToFileURL(uiOut).href);
 });
 after(() => rm(dir, { recursive: true, force: true }));
 
 const PORTS = [38791, 38792, 38793];
+const nowS = () => Math.floor(Date.now() / 1000);
 
 /** Fake Worker. `routes` overrides answers; `calls` records what the launcher sent. */
 async function fakeWorker(routes = {}) {
@@ -43,7 +65,9 @@ async function fakeWorker(routes = {}) {
     if (url.pathname === '/auth/discord/callback') {
       return send(200, { ok: true, sessionToken: 'T1', expiresAt: 0, user: { id: '1', username: 'tako' }, member: true, inviteUrl: 'https://discord.gg/abc' });
     }
-    if (url.pathname === '/session/validate') return send(200, { ok: true, tier: 'none', expiresAt: 0, admin: false });
+    if (url.pathname === '/session/validate') return send(200, { ok: true, tier: 'none', expiresAt: 0, admin: false, licenceStatus: 'none', licence: null });
+    if (url.pathname === '/licence/redeem') return send(200, { ok: true, tier: '3d', expiresAt: nowS() + 3 * 86400 });
+    if (url.pathname === '/tickets') return send(200, { ok: true, url: 'https://discord.com/channels/111/222' });
     send(404, { ok: false, error: { code: 'E_NOT_FOUND', message: 'Not found' } });
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -171,20 +195,232 @@ test('checkGuild: member, non-member, no session; token and HWID sent as headers
   let member = false;
   const w = await fakeWorker({
     '/session/validate': (_u, send) => member
-      ? send(200, { ok: true, tier: 'none', expiresAt: 0, admin: false })
+      ? send(200, { ok: true, tier: 'none', expiresAt: 0, admin: false, licenceStatus: 'none', licence: null })
       : send(403, { ok: false, error: { code: 'E_GUILD_MISSING', message: 'x' } }),
   });
-  const rest = { boot: async () => ({ ok: true }), redeem: async () => ({ ok: true, value: { expiresInDays: 1 } }) };
+  const rest = { boot: async () => ({ ok: true }) };
   const svc = mod.createWorkerService(rest, deps(w, browser()));
+  const none = { status: 'none', expiresAt: null };
 
   assert.equal((await svc.checkGuild()).error.code, 'E_TOKEN_EXPIRED');
   assert.deepEqual(await svc.login(() => {}), { ok: true, value: { user: 'tako' } });
-  assert.deepEqual(await svc.checkGuild(), { ok: true, value: { isMember: false, inviteUrl: 'https://discord.gg/abc' } });
+  assert.deepEqual(await svc.checkGuild(), { ok: true, value: { isMember: false, inviteUrl: 'https://discord.gg/abc', licence: none } });
   member = true;
-  assert.deepEqual(await svc.checkGuild(), { ok: true, value: { isMember: true, inviteUrl: 'https://discord.gg/abc' } });
+  assert.deepEqual(await svc.checkGuild(), { ok: true, value: { isMember: true, inviteUrl: 'https://discord.gg/abc', licence: none } });
   const v = w.calls.filter(c => c.path === '/session/validate').at(-1);
   assert.equal(v.headers.authorization, 'Bearer T1');
   assert.equal(v.headers['x-hwid'], 'H'.repeat(64));
-  assert.equal(svc.redeem, rest.redeem, 'licence still comes from the mock');
   await w.close();
+});
+
+test('checkGuild passes licence status through', async () => {
+  let answer;
+  const w = await fakeWorker({ '/session/validate': (_u, send) => send(200, { ok: true, tier: 'x', expiresAt: 0, admin: false, ...answer }) });
+  const svc = mod.createWorkerService({}, deps(w, browser()));
+  await svc.login(() => {});
+
+  answer = { licenceStatus: 'active', licence: { tier: '1m', expiresAt: 1_900_000_000 } };
+  assert.deepEqual((await svc.checkGuild()).value.licence, { status: 'active', expiresAt: 1_900_000_000 });
+  answer = { licenceStatus: 'active', licence: { tier: 'lifetime', expiresAt: null } };
+  assert.deepEqual((await svc.checkGuild()).value.licence, { status: 'active', expiresAt: null });
+  answer = { licenceStatus: 'none', licence: null };
+  assert.deepEqual((await svc.checkGuild()).value.licence, { status: 'none', expiresAt: null });
+  for (const status of ['expired', 'revoked', 'hwid_mismatch']) {
+    answer = { licenceStatus: status, licence: null };
+    assert.deepEqual((await svc.checkGuild()).value.licence, { status, expiresAt: null }, status);
+  }
+  await w.close();
+});
+
+test('redeem sends key, token and HWID', async () => {
+  let expiresAt = nowS() + 3 * 86400;
+  const w = await fakeWorker({ '/licence/redeem': (_u, send) => send(200, { ok: true, tier: 'x', expiresAt }) });
+  const svc = mod.createWorkerService({}, deps(w, browser()));
+  await svc.login(() => {});
+
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: 3 } });
+  const c = w.calls.find(x => x.path === '/licence/redeem');
+  assert.equal(c.method, 'POST');
+  assert.deepEqual(c.body, { key: 'ABCD-EFGH-JKMN' });
+  assert.equal(c.headers.authorization, 'Bearer T1');
+  assert.equal(c.headers['x-hwid'], 'K'.repeat(64));
+
+  expiresAt = null;
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: null } });
+  expiresAt = nowS() - 10;
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: 0 } });
+  await w.close();
+});
+
+test('redeem errors keep contract codes', async () => {
+  const w = await fakeWorker({ '/licence/redeem': (_u, send) => send(400, { ok: false, error: { code: 'E_LICENCE_INVALID', message: 'Unknown key' } }) });
+  const svc = mod.createWorkerService({}, deps(w, browser()));
+  assert.equal((await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64))).error.code, 'E_TOKEN_EXPIRED');
+  assert.ok(!w.calls.some(c => c.path === '/licence/redeem'), 'no request without a session');
+  await svc.login(() => {});
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), {
+    ok: false, error: { code: 'E_LICENCE_INVALID', message: 'Ungültiger oder bereits eingelöster Schlüssel.' },
+  });
+  await w.close();
+});
+
+test('requestLicence returns thread url', async () => {
+  const w = await fakeWorker();
+  const svc = mod.createWorkerService({}, deps(w, browser()));
+  assert.equal((await svc.requestLicence()).error.code, 'E_TOKEN_EXPIRED');
+  assert.ok(!w.calls.some(c => c.path === '/tickets'), 'no request without a session');
+  await svc.login(() => {});
+  assert.deepEqual(await svc.requestLicence(), { ok: true, value: { url: 'https://discord.com/channels/111/222' } });
+  const c = w.calls.find(x => x.path === '/tickets');
+  assert.equal(c.method, 'POST');
+  assert.equal(c.headers.authorization, 'Bearer T1');
+  await w.close();
+});
+
+// ── Flow: licence status after the guild check, and the ticket request ───────
+
+const tick = () => new Promise(r => setTimeout(r, 5));
+async function until(flow, pred) {
+  for (let i = 0; i < 200; i++) {
+    if (pred(flow.getState())) return flow.getState();
+    await tick();
+  }
+  assert.fail(`state never matched: ${JSON.stringify(flow.getState())}`);
+}
+
+function fakeService(licence, extra = {}) {
+  return {
+    boot: async () => ({ ok: true, value: undefined }),
+    login: async () => ({ ok: true, value: { user: 'tako' } }),
+    checkGuild: async () => ({ ok: true, value: { isMember: true, inviteUrl: 'https://discord.gg/abc', licence } }),
+    redeem: async () => ({ ok: true, value: { expiresInDays: 1 } }),
+    preflight: async () => ({ ok: false, error: { code: 'E_FPGA_INIT', message: 'stop here' } }),
+    download: async () => ({ ok: true, value: undefined }),
+    launch: async () => ({ ok: true, value: undefined }),
+    requestLicence: async () => ({ ok: true, value: { url: 'https://discord.com/channels/111/222' } }),
+    ...extra,
+  };
+}
+
+async function flowAfterLogin(svc) {
+  const flow = new ui.Flow(svc, false, 'success');
+  await flow.start();
+  await flow.login();
+  return flow;
+}
+
+test('flow: active licence skips the key screen and carries the remaining days', async () => {
+  let flow = await flowAfterLogin(fakeService({ status: 'active', expiresAt: nowS() + 5 * 86400 }));
+  let s = await until(flow, x => x.screen === 'preflight' && !x.busy);
+  assert.equal(s.ready.expiresInDays, 5);
+
+  flow = await flowAfterLogin(fakeService({ status: 'active', expiresAt: null }));
+  s = await until(flow, x => x.screen === 'preflight' && !x.busy);
+  assert.equal(s.ready.expiresInDays, null, 'lifetime');
+});
+
+test('flow: none and expired show the key screen with their own text', async () => {
+  let flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }));
+  let s = await until(flow, x => x.screen === 'license');
+  assert.equal(s.license.text, 'Gib deinen Lizenzschlüssel ein.');
+
+  flow = await flowAfterLogin(fakeService({ status: 'expired', expiresAt: null }));
+  s = await until(flow, x => x.screen === 'license');
+  assert.equal(s.license.text, 'Deine Lizenz ist abgelaufen. Löse einen neuen Schlüssel ein.');
+});
+
+test('flow: revoked and foreign device go to the error screen, back leads to login', async () => {
+  for (const [status, code, message] of [
+    ['revoked', 'E_LICENCE_REVOKED', 'Lizenz widerrufen.'],
+    ['hwid_mismatch', 'E_HWID_MISMATCH', 'Lizenz an anderes Gerät gebunden.'],
+  ]) {
+    const flow = await flowAfterLogin(fakeService({ status, expiresAt: null }));
+    const s = await until(flow, x => x.screen === 'error');
+    assert.deepEqual(s.error, { code, message, canRetry: false, canGoBack: true }, status);
+    flow.errorBack();
+    assert.equal(flow.getState().screen, 'login', status);
+  }
+});
+
+test('flow: requestLicence runs once at a time and reports the outcome', async () => {
+  let calls = 0;
+  let answer = { ok: true, value: { url: 'https://discord.com/channels/111/222' } };
+  const flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, {
+    requestLicence: async () => { calls++; await tick(); return answer; },
+  }));
+  await until(flow, x => x.screen === 'license');
+
+  const first = flow.requestLicence();
+  assert.equal(flow.getState().busy, true);
+  assert.equal(await flow.requestLicence(), null, 'second click while busy is ignored');
+  assert.equal(await first, 'https://discord.com/channels/111/222');
+  assert.equal(calls, 1);
+  let s = flow.getState();
+  assert.equal(s.busy, false);
+  assert.equal(s.license.text, 'Ticket in Discord geöffnet.');
+  assert.equal(s.license.error, '');
+
+  answer = { ok: false, error: { code: 'E_RATE_LIMIT', message: 'Zu viele Anfragen.' } };
+  assert.equal(await flow.requestLicence(), null);
+  s = flow.getState();
+  assert.equal(s.license.error, 'E_RATE_LIMIT · Zu viele Anfragen.');
+  assert.equal(s.screen, 'license');
+});
+
+test('flow: expired session during redeem or ticket request leads back to login', async () => {
+  const expired = async () => ({ ok: false, error: { code: 'E_TOKEN_EXPIRED', message: 'Sitzung abgelaufen.' } });
+  const view = { code: 'E_TOKEN_EXPIRED', message: 'Sitzung abgelaufen.', canRetry: false, canGoBack: true };
+
+  let flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, { redeem: expired }));
+  await until(flow, x => x.screen === 'license');
+  await flow.redeem('ABCD-EFGH-JKMN');
+  assert.deepEqual(flow.getState().error, view, 'redeem');
+  assert.equal(flow.getState().screen, 'error', 'redeem');
+  flow.errorBack();
+  assert.equal(flow.getState().screen, 'login', 'redeem: back goes to login');
+
+  flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, { requestLicence: expired }));
+  await until(flow, x => x.screen === 'license');
+  assert.equal(await flow.requestLicence(), null);
+  assert.deepEqual(flow.getState().error, view, 'requestLicence');
+  assert.equal(flow.getState().screen, 'error', 'requestLicence');
+  flow.errorBack();
+  assert.equal(flow.getState().screen, 'login', 'requestLicence: back goes to login');
+});
+
+test('flow: requestLicence never reports success for a non-Discord URL', async () => {
+  let url;
+  const flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, {
+    requestLicence: async () => ({ ok: true, value: { url } }),
+  }));
+  await until(flow, x => x.screen === 'license');
+  for (const bad of ['https://evil.example/x', 'http://discord.com/channels/1/2', 'https://discord.com.evil.example/', '']) {
+    url = bad;
+    assert.equal(await flow.requestLicence(), null, bad);
+    const s = flow.getState();
+    assert.equal(s.license.error, 'E_INTERNAL · Interner Serverfehler.', bad);
+    assert.notEqual(s.license.text, 'Ticket in Discord geöffnet.', bad);
+    assert.equal(s.busy, false, bad);
+  }
+});
+
+test('ipc: app:request-licence opens only allowed Discord URLs', async () => {
+  const INDEX = 'file:///index.html';
+  const webContents = { send() {} };
+  const win = { webContents, isDestroyed: () => false };
+  let url = null;
+  const flow = { subscribe: () => () => {}, requestLicence: async () => url };
+  const dispose = ui.registerIpc(win, flow, INDEX, null);
+  const { handlers, opened } = globalThis.__electron;
+  const invoke = () => handlers.get('app:request-licence')({ sender: webContents, senderFrame: { url: INDEX } });
+
+  for (const bad of [null, 'https://evil.example/x', 'http://discord.com/channels/1/2', 'https://discord.com.evil.example/', 'javascript:alert(1)']) {
+    url = bad;
+    await invoke();
+  }
+  assert.deepEqual(opened, []);
+  url = 'https://discord.com/channels/111/222';
+  await invoke();
+  assert.deepEqual(opened, ['https://discord.com/channels/111/222']);
+  dispose();
 });

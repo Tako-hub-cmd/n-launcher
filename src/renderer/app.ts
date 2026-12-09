@@ -63,7 +63,8 @@ function bytes(n: number): string {
   return `${Math.round(n / 1e3)} KB`;
 }
 
-function expiryText(days: number): string {
+function expiryText(days: number | null): string {
+  if (days === null) return 'Lizenz: unbegrenzt.';
   if (days <= 0) return '';
   const until = new Date(Date.now() + days * 86_400_000);
   return `Lizenz läuft noch ${days} ${days === 1 ? 'Tag' : 'Tage'}, bis ${dateFmt.format(until)}.`;
@@ -82,8 +83,9 @@ function getOrCreateBanner(): HTMLDivElement {
   return expiryBanner;
 }
 
-function renderExpiryBanner(days: number): void {
-  if (days <= 0) {
+function renderExpiryBanner(days: number | null): void {
+  // null = lifetime: nothing ever runs out.
+  if (days === null || days <= 0) {
     if (expiryBanner) expiryBanner.hidden = true;
     return;
   }
@@ -218,6 +220,7 @@ function render(s: AppState): void {
   input.setAttribute('aria-invalid', String(s.license.error !== ''));
   $<HTMLButtonElement>('btn-redeem').disabled = s.busy;
   $('btn-redeem-label').textContent = visibleBusy && s.screen === 'license' ? 'Wird geprüft…' : 'Einlösen';
+  $<HTMLButtonElement>('btn-request-licence').disabled = s.busy;
 
   // Preflight
   $('preflight-text').textContent = s.preflight.text;
@@ -323,6 +326,7 @@ function wire(): void {
   $('btn-close').addEventListener('click', () => void bridge.close());
   $('btn-login').addEventListener('click', () => void bridge.login());
   $('btn-join-guild').addEventListener('click', () => void bridge.openInvite());
+  $('btn-request-licence').addEventListener('click', () => void bridge.requestLicence());
   $('btn-preflight-retry').addEventListener('click', () => void bridge.retryPreflight());
   $('btn-launch').addEventListener('click', () => void bridge.launch());
   $('btn-error-retry').addEventListener('click', () => void bridge.retryFromError());

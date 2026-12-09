@@ -105,10 +105,12 @@ export const mockService: LauncherService = {
 
   async checkGuild() {
     await wait(400);
+    // Always 'none', so every scenario still walks through the key screen.
+    const licence = { status: 'none' as const, expiresAt: null };
     if (current === 'guild-missing') {
-      return ok({ isMember: false, inviteUrl: MOCK_INVITE_URL });
+      return ok({ isMember: false, inviteUrl: MOCK_INVITE_URL, licence });
     }
-    return ok({ isMember: true, inviteUrl: MOCK_INVITE_URL });
+    return ok({ isMember: true, inviteUrl: MOCK_INVITE_URL, licence });
   },
 
   async redeem(_key, _hwid) {
@@ -119,6 +121,11 @@ export const mockService: LauncherService = {
       case 'wrong-hardware': return fail(ERRORS.hwidMismatch);
       default: return ok({ expiresInDays: 27 });
     }
+  },
+
+  async requestLicence() {
+    await wait(400);
+    return ok({ url: 'https://discord.com/channels/1560633581502599311' });
   },
 
   async preflight(onCheck) {

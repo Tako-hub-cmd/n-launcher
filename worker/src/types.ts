@@ -7,6 +7,9 @@ export interface Env {
   ADMIN_ROLE_ID:      string;
   RELEASE_CHANNEL_ID: string;
   DISCORD_INVITE:     string;
+  TEAM_ROLE_ID:       string;
+  TICKET_CHANNEL_ID:  string;
+  DISCORD_PUBLIC_KEY: string;   // Ed25519 public key (hex) for POST /interactions
   // Secrets (wrangler secret put)
   DISCORD_CLIENT_SECRET: string;
   DISCORD_BOT_TOKEN:     string;
@@ -30,6 +33,29 @@ export interface UserRow {
   avatar:     string | null;
   created_at: number;
   updated_at: number;
+}
+
+// The plaintext key is never stored; only its hash and last 4 characters.
+export interface LicenceKeyRow {
+  key_hash:    string;          // SHA-256 hex of the normalised key (XXXX-XXXX-XXXX)
+  key_hint:    string;          // last 4 characters
+  tier:        string;          // 1d | 3d | 1w | 1m | lifetime
+  created_by:  string;
+  created_at:  number;
+  redeemed_by: string | null;
+  redeemed_at: number | null;
+  revoked_at:  number | null;
+  revoked_by:  string | null;
+  note:        string | null;
+}
+
+export interface LicenceRow {
+  discord_id:   string;
+  tier:         string;
+  expires_at:   number | null;  // Unix s; NULL = lifetime
+  hwid:         string | null;  // SHA-256 hex of the bound device
+  hwid_changes: number;
+  revoked_at:   number | null;
 }
 
 // Subset returned by Discord /users/@me

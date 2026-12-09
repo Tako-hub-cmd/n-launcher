@@ -6,6 +6,9 @@ export const POSTS = {
   faq:         { title: 'Häufige Fragen', head: 'nx_faq',   needs: ['nx_faq', 'nx_arrow'] },
   regeln:      { title: 'Regeln',         head: 'nx_rules', needs: ['nx_rules', 'nx_arrow'] },
   fehlercodes: { title: 'Fehlercodes',    head: 'nx_fail',  needs: ['nx_fail', 'nx_arrow'] },
+  // `button` is attached to the last message of the post; the worker answers custom_id.
+  tickets:     { title: 'Tickets',        head: 'nx_ticket', needs: ['nx_ticket', 'nx_arrow'],
+                 button: { custom_id: 'ticket:open', label: 'Ticket öffnen' } },
 };
 
 // ctx: { tag(name) -> '<:name:id>', channel(key) -> '<#id>' or '#name' }
@@ -119,6 +122,17 @@ export function buildPost(key, contract, ctx) {
       });
       if (lines.length) blocks.push(`**${title}**\n${lines.join('\n')}`);
     }
+    return chunkBlocks(header, blocks, { sep: '\n\n' });
+  }
+  if (key === 'tickets') {
+    const blocks = [
+      'Tickets sind für zwei Dinge da. Wähle nach dem Klick auf den Knopf die Art:',
+      `${arrow} **Lizenz kaufen**\nAngebot, Zahlung und Schlüssel klärst du direkt mit dem Team.`,
+      `${arrow} **Support**\nFehler, Gerät und Lizenzprobleme. Fehlercode und Log anhängen; alle Codes stehen in ${ctx.channel('fehlercodes')}.`,
+      `${arrow} **Privat**\nDas Ticket ist ein privater Thread: nur du und das Team sehen ihn.`,
+      `${arrow} **Eins pro Art**\nPro Art (Lizenz kaufen, Support) kann ein Ticket offen sein. Ein weiteres geht erst nach dem Schließen.`,
+      `${arrow} **Aus dem Launcher**\nEin Lizenz-Ticket kann der Launcher selbst für dich öffnen.`,
+    ];
     return chunkBlocks(header, blocks, { sep: '\n\n' });
   }
   throw new Error(`Unbekannter Beitrag: ${key}`);

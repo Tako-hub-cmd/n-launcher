@@ -13,6 +13,7 @@ const bridge: Bridge = {
   login: () => invoke('app:login'),
   openInvite: () => invoke('app:open-invite'),
   redeem: key => invoke('app:redeem', key),
+  requestLicence: () => invoke('app:request-licence'),
   retryPreflight: () => invoke('app:preflight-retry'),
   launch: () => invoke('app:launch'),
   retryFromError: () => invoke('app:error-retry'),

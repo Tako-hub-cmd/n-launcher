@@ -1,0 +1,84 @@
+[
+  {
+    "name": "key",
+    "type": 1,
+    "description": "Lizenzschlüssel erzeugen, prüfen und sperren (nur Admin)",
+    "default_member_permissions": "0",
+    "contexts": [0],
+    "options": [
+      {
+        "type": 1,
+        "name": "erstellen",
+        "description": "Erzeugt Schlüssel und zeigt sie einmalig im Klartext",
+        "options": [
+          {
+            "type": 3,
+            "name": "stufe",
+            "description": "Laufzeit; sie startet beim Einlösen",
+            "required": true,
+            "choices": [
+              { "name": "1 Tag", "value": "1d" },
+              { "name": "3 Tage", "value": "3d" },
+              { "name": "1 Woche", "value": "1w" },
+              { "name": "1 Monat", "value": "1m" },
+              { "name": "Lifetime", "value": "lifetime" }
+            ]
+          },
+          { "type": 4, "name": "anzahl", "description": "Wie viele Schlüssel (1–10, Standard 1)", "min_value": 1, "max_value": 10 },
+          { "type": 3, "name": "notiz", "description": "Freitext, z. B. Ticket-Link", "max_length": 200 }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "info",
+        "description": "Stufe, Ersteller, Einlöser und Ablauf eines Schlüssels",
+        "options": [
+          { "type": 3, "name": "schluessel", "description": "Schlüssel im Format XXXX-XXXX-XXXX", "required": true }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "sperren",
+        "description": "Sperrt den Schlüssel; schon eingelöst: die Lizenz des Einlösers",
+        "options": [
+          { "type": 3, "name": "schluessel", "description": "Schlüssel im Format XXXX-XXXX-XXXX", "required": true },
+          { "type": 3, "name": "grund", "description": "Grund, steht im Protokoll", "max_length": 200 }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "lizenz",
+    "type": 1,
+    "description": "Lizenzen von Konten prüfen und verwalten (nur Admin)",
+    "default_member_permissions": "0",
+    "contexts": [0],
+    "options": [
+      {
+        "type": 1,
+        "name": "info",
+        "description": "Stufe, Ablauf, Gerätebindung und Gerätewechsel eines Kontos",
+        "options": [
+          { "type": 6, "name": "nutzer", "description": "Discord-Konto", "required": true }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "geraet-zuruecksetzen",
+        "description": "Löst die Gerätebindung; höchstens 2 Wechsel in 30 Tagen",
+        "options": [
+          { "type": 6, "name": "nutzer", "description": "Discord-Konto", "required": true },
+          { "type": 5, "name": "erzwingen", "description": "Auch über die Grenze hinaus zurücksetzen" }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "entsperren",
+        "description": "Hebt die Sperre einer Lizenz auf",
+        "options": [
+          { "type": 6, "name": "nutzer", "description": "Discord-Konto", "required": true }
+        ]
+      }
+    ]
+  }
+]
