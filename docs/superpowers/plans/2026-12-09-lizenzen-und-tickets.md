@@ -54,7 +54,7 @@
 
 ---
 
-### Aufgabe 1: Test-Gerüst für den Worker und neue Tabellen
+### Task 1: Test-Gerüst für den Worker und neue Tabellen
 
 **Dateien:**
 - Erstellen: `worker/test/harness.mjs`, `worker/test/schema.test.mjs`
@@ -95,7 +95,7 @@
 - [ ] **Schritt 6: Ausführen**: `node --test worker/test/` → PASS; `cd worker && npx tsc --noEmit` → keine Fehler.
 - [ ] **Schritt 7: Commit** `worker: test harness on node:sqlite, licence and ticket tables`
 
-### Aufgabe 2: Lizenz-Kern
+### Task 2: Lizenz-Kern
 
 **Dateien:**
 - Erstellen: `worker/src/lib/licence.ts`, `worker/test/licence.test.mjs`
@@ -146,7 +146,7 @@
 - [ ] **Schritt 5: Gegenprobe.** Die Bedingung `redeemed_by IS NULL` entfernen, und der Gleichzeitigkeitstest muss rot werden. Die Prüfung auf ein fremdes Gerät vor dem Batch entfernen, und der Test aus Schwerpunkt 2 muss rot werden. Danach zurücksetzen.
 - [ ] **Schritt 6: Commit** `worker: licence keys, redeem, device binding and quota`
 
-### Aufgabe 3: Launcher-Endpunkte im Worker
+### Task 3: Launcher-Endpunkte im Worker
 
 **Dateien:**
 - Erstellen: `worker/src/routes/licence.ts`, `worker/test/routes.test.mjs`
@@ -171,7 +171,7 @@
 - [ ] **Schritt 4: Ausführen** → PASS; `tsc` ok.
 - [ ] **Schritt 5: Commit** `worker: /licence/redeem and licence status in /session/validate`
 
-### Aufgabe 4: Interaktionen und Admin-Befehle
+### Task 4: Interaktionen und Admin-Befehle
 
 **Dateien:**
 - Erstellen:
@@ -225,7 +225,7 @@
 - [ ] **Schritt 5: Gegenprobe.** Die Admin-Prüfung entfernen → der Test für Nicht-Admins wird rot. Die Signaturprüfung immer `true` liefern lassen → die 401-Tests werden rot. Danach zurücksetzen.
 - [ ] **Schritt 6: Commit** `worker: Discord interactions endpoint and admin key commands`
 
-### Aufgabe 5: Tickets
+### Task 5: Tickets
 
 **Dateien:**
 - Erstellen:
@@ -276,7 +276,7 @@
 - [ ] **Schritt 5: Gegenprobe.** Den eindeutigen Index aus `schema.sql` entfernen → der Gleichzeitigkeitstest wird rot. Danach zurücksetzen.
 - [ ] **Schritt 6: Commit** `worker: ticket threads from Discord button and launcher`
 
-### Aufgabe 6: Konfiguration
+### Task 6: Konfiguration
 
 **Dateien:**
 - Ändern:
@@ -301,7 +301,7 @@
   - in den Servereinstellungen unter Integrationen der Admin-Rolle die Befehle `key` und `lizenz` erlauben (wegen `default_member_permissions: "0"`).
 - [ ] **Schritt 5: Commit** `worker: ticket channel, team role and interaction key config`
 
-### Aufgabe 7: Launcher
+### Task 7: Launcher
 
 **Dateien:**
 - Ändern:
@@ -354,7 +354,7 @@
   - `node scripts/smoke.mjs` läuft bis zur bekannten Stelle (veraltete Codes `E101`; nicht Teil dieses Plans), alle Schritte davor OK.
 - [ ] **Schritt 5: Commit** `launcher: real licence redeem, skip key screen with active licence, request licence ticket`
 
-### Aufgabe 8: Ticket-Knopf über das Setup-Skript
+### Task 8: Ticket-Knopf über das Setup-Skript
 
 **Dateien:**
 - Ändern:
@@ -381,11 +381,11 @@
 - [ ] **Schritt 5: README** im Abschnitt Posts um den Ticket-Knopf und die drei Thread-Rechte ergänzen.
 - [ ] **Schritt 6: Commit** `discord/setup: ticket panel with open button, thread permission check`
 
-### Aufgabe 9: Rollout auf Staging
+### Task 9: Rollout auf Staging
 
-Ausführen erst, wenn Aufgaben 1–8 auf `master` sind.
+Schritt 1 **vor** dem Merge nach `master`; die Schritte 2–5 erst, wenn Aufgaben 1–8 auf `master` sind.
 
-- [ ] **Schritt 1: Schema anwenden.** Die neuen `CREATE … IF NOT EXISTS` aus `worker/schema.sql` auf D1 `n-launcher-staging` ausführen (Cloudflare-Connector `d1_database_query` oder `npm run db:migrate:staging`). Prüfen: `SELECT name FROM sqlite_master` listet die vier neuen Tabellen. **Nicht** auf Produktion (Verkauf erst mit Produktion; dort beim Produktiv-Rollout).
+- [ ] **Schritt 1: Schema anwenden, vor dem Merge, auf beiden Datenbanken.** Der Push auf `master` deployt beide Worker (`n-launcher-api-staging` und `n-launcher-api-prod`), und `/session/validate` liest ab dann `licences`; fehlt die Tabelle, endet jeder Login mit 500. Darum in `worker/` `npm run db:migrate:staging` und `npm run db:migrate:prod` ausführen (beide wenden `schema.sql` remote an). Das Schema ist additiv (`IF NOT EXISTS`, nur neue Tabellen und Indizes) und für den bisherigen Code harmlos. Prüfen: `SELECT name FROM sqlite_master WHERE type = 'table'` listet in beiden Datenbanken die vier neuen Tabellen. Verkauf bleibt trotzdem auf Staging, bis Produktion eingerichtet ist (Vars leer → keine Befehle, keine Tickets).
 - [ ] **Schritt 2: Deploy prüfen.**
   - Der Push auf `master` baut den Worker.
   - Danach `GET /health` → 200.

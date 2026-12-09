@@ -2,5 +2,6 @@
 # Used by `wrangler dev` and by discord/setup/setup.mjs.
 # The deployed Workers read the same names from Cloudflare secrets
 # (Settings -> Variables and Secrets, or `npx wrangler secret put <NAME>`).
+# worker/scripts/register-commands.mjs (registration and `--ids-only`) reads DISCORD_BOT_TOKEN from here.
 DISCORD_BOT_TOKEN=
 DISCORD_CLIENT_SECRET=

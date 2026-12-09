@@ -32,10 +32,14 @@ const PERM = {
   SEND_MESSAGES: 1n << 11n,
   MANAGE_MESSAGES: 1n << 13n,
   READ_MESSAGE_HISTORY: 1n << 16n,
+  MENTION_EVERYONE: 1n << 17n,
   MANAGE_ROLES: 1n << 28n,
   MANAGE_GUILD_EXPRESSIONS: 1n << 30n,
   CREATE_GUILD_EXPRESSIONS: 1n << 43n,
   PIN_MESSAGES: 1n << 51n,
+  MANAGE_THREADS: 1n << 34n,
+  CREATE_PRIVATE_THREADS: 1n << 36n,
+  SEND_MESSAGES_IN_THREADS: 1n << 38n,
 };
 
 const IMAGE_LABEL = { icon: 'Server-Icon', banner: 'Banner', splash: 'Einladungs-Hintergrund' };
@@ -201,16 +205,34 @@ async function buildSetupSteps(c) {
     faq: resolveChannel(channels, { label: '#faq', envId: env.FAQ_CHANNEL_ID, exact: ['faq'], pattern: /faq/ }),
     regeln: resolveChannel(channels, { label: '#regeln', envId: env.RULES_CHANNEL_ID, exact: ['regeln', 'rules'], pattern: /regel|rules/ }),
     fehlercodes: resolveChannel(channels, { label: '#fehlercodes', envId: env.ERROR_CHANNEL_ID, exact: ['fehlercodes'], pattern: /fehlercode|error-?codes?/ }),
+    tickets: resolveChannel(channels, { label: '#tickets', envId: env.TICKET_CHANNEL_ID, exact: ['tickets', 'ticket'], pattern: /ticket/ }),
   };
   const refs = {
     ...targets,
-    tickets: resolveChannel(channels, { label: '#tickets', envId: env.TICKET_CHANNEL_ID, exact: ['tickets', 'ticket'], pattern: /ticket/ }),
     download: resolveChannel(channels, { label: '#download', envId: env.DOWNLOAD_CHANNEL_ID, exact: ['download', 'downloads'], pattern: /download/ }),
   };
   console.log('Kanäle:');
   for (const [k, r] of Object.entries(refs)) console.log(`  ${k.padEnd(12)} ${r.channel ? '#' + r.channel.name + ' (' + r.channel.id + ')' : '—'}  [${r.how}]`);
   console.log('');
   const channelRef = (key) => (refs[key]?.channel ? `<#${refs[key].channel.id}>` : `#${key}`);
+
+  // Ticket threads: warnings only, the post is still set. Role permissions only (has());
+  // channel overrides on #tickets are not evaluated, as for every other check here.
+  if (args.cats.has('posts') && targets.tickets.channel) {
+    const threadPerms = [
+      [PERM.CREATE_PRIVATE_THREADS, 'Private Threads erstellen'],
+      [PERM.SEND_MESSAGES_IN_THREADS, 'In Threads senden'],
+      [PERM.MANAGE_THREADS, 'Threads verwalten'],
+    ].filter(([bit]) => !has(bit)).map(([, name]) => `„${name}"`);
+    if (threadPerms.length) console.log(`Warnung: Bot fehlt ${threadPerms.join(', ')}: Ticket-Threads lassen sich nicht (vollständig) anlegen oder führen.\n`);
+    // A private thread only pulls in a role through a mention, which needs a mentionable role
+    // or the bot's „Alle Rollen erwähnen". Admin and Team are the roles setup knows by name.
+    const unmentionable = ROLE_ICONS.filter((ri) => ri.label === 'Admin' || ri.label === 'Team')
+      .map((ri) => roles.find(ri.match)).filter((r) => r && !r.mentionable).map((r) => `„${r.name}"`);
+    if (unmentionable.length && !has(PERM.MENTION_EVERYONE)) {
+      console.log(`Warnung: Rolle ${unmentionable.join(', ')} ist nicht erwähnbar und dem Bot fehlt „Alle Rollen erwähnen": Tickets holen diese Rolle nicht in den Thread.\n`);
+    }
+  }
 
   // Images.
   const needGuild = has(PERM.MANAGE_GUILD) ? null : 'Bot fehlt „Server verwalten"';
@@ -358,7 +380,15 @@ async function buildSetupSteps(c) {
         await save();
       }
       const rec = journal.posts[key];
-      const body = (content) => ({ content, allowed_mentions: { parse: [] } });
+      // The button sits on the last message; earlier ones are cleared in case an edit shortens the post.
+      const { button } = POSTS[key];
+      const body = (content, i) => ({
+        content,
+        allowed_mentions: { parse: [] },
+        ...(button ? { components: i === chunks.length - 1
+          ? [{ type: 1, components: [{ type: 2, style: 1, custom_id: button.custom_id, label: button.label }] }]
+          : [] } : {}),
+      });
       // A lost response to a message POST is resolved by looking for the marker of that position.
       const findPosted = (i) => async () => {
         const msgs = await api('GET', `/channels/${channel.id}/messages?limit=100`);
@@ -367,10 +397,10 @@ async function buildSetupSteps(c) {
       };
       for (let i = 0; i < chunks.length; i++) {
         if (rec.messageIds[i]) {
-          try { await api('PATCH', `/channels/${channel.id}/messages/${rec.messageIds[i]}`, body(chunks[i])); continue; }
+          try { await api('PATCH', `/channels/${channel.id}/messages/${rec.messageIds[i]}`, body(chunks[i], i)); continue; }
           catch (err) { if (err.status !== 404) throw err; }
         }
-        rec.messageIds[i] = (await createOnce(() => api('POST', `/channels/${channel.id}/messages`, body(chunks[i])), findPosted(i))).id;
+        rec.messageIds[i] = (await createOnce(() => api('POST', `/channels/${channel.id}/messages`, body(chunks[i], i)), findPosted(i))).id;
         await save();
       }
       while (rec.messageIds.length > chunks.length) {

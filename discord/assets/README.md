@@ -88,7 +88,7 @@ Discord erlaubt in Kanal- und Kategorienamen **nur Unicode-Emojis, keine Server-
 `nx_*` kann also nicht im Kanalnamen stehen. Stattdessen:
 
 - Das Kanalthema beginnt mit dem Emoji, z. B. `:nx_faq: Häufige Fragen zu Lizenz, Gerät und Loader`.
-- In #faq, #regeln und #fehlercodes beginnt der vom Bot gepostete und angeheftete Beitrag mit dem Emoji als Überschrift.
+- In #faq, #regeln, #fehlercodes und #tickets beginnt der vom Bot gepostete und angeheftete Beitrag mit dem Emoji als Überschrift.
   Andere Kanäle bekommen keine Kopfnachricht.
 - Die Kanalnamen selbst bleiben schlicht (`faq`, `regeln`, `fehlercodes`); das hält die Kanalliste ruhig.
   Wer optische Trennung im Namen will, kann Unicode-Zeichen wie `▸` voranstellen; das Skript ändert keine Namen.
@@ -110,7 +110,7 @@ node discord/setup/setup.mjs --rollback --apply     # Rücknahme ausführen
 | Schalter | Wirkung |
 |---|---|
 | `--apply` | führt den Plan aus; ohne ihn wird nur gelesen |
-| `--post` | nimmt die Beiträge in #faq, #regeln, #fehlercodes dazu |
+| `--post` | nimmt die Beiträge in #faq, #regeln, #fehlercodes, #tickets dazu |
 | `--only a,b` | nur diese Kategorien: `images`, `emojis`, `stickers`, `roles`, `topics`, `posts` |
 | `--rollback` | nimmt zurück, was in `applied.json` steht |
 | `--show-content` | druckt die Beiträge vollständig |
@@ -119,8 +119,8 @@ node discord/setup/setup.mjs --rollback --apply     # Rücknahme ausführen
 | Umgebung | Zweck |
 |---|---|
 | `DISCORD_BOT_TOKEN` | Pflicht |
-| `ERROR_CHANNEL_ID`, `FAQ_CHANNEL_ID`, `RULES_CHANNEL_ID` | Zielkanal der Beiträge festlegen; sonst exakter Name, dann eindeutiges Namensmuster. Mehrdeutig heißt: übersprungen. Nur Text- und Ankündigungskanäle; eine ID auf Forum, Kategorie oder Sprachkanal bricht vor dem ersten Schreiben ab |
-| `TICKET_CHANNEL_ID`, `DOWNLOAD_CHANNEL_ID` | Kanäle, auf die die Texte verlinken |
+| `ERROR_CHANNEL_ID`, `FAQ_CHANNEL_ID`, `RULES_CHANNEL_ID`, `TICKET_CHANNEL_ID` | Zielkanal der Beiträge festlegen; sonst exakter Name, dann eindeutiges Namensmuster. Mehrdeutig heißt: übersprungen. Nur Text- und Ankündigungskanäle; eine ID auf Forum, Kategorie oder Sprachkanal bricht vor dem ersten Schreiben ab |
+| `DOWNLOAD_CHANNEL_ID` | Kanal, auf den die Texte verlinken |
 | `GUILD_ID` | nur mit `--force-guild`, sonst Abbruch vor dem ersten Request |
 
 Ablauf und Absicherung:
@@ -145,7 +145,15 @@ Ablauf und Absicherung:
 
 Der Bot braucht „Server verwalten", „Ausdrücke erstellen", „Rollen verwalten", „Kanäle verwalten",
 „Nachrichten senden", „Nachrichtenverlauf lesen" und „Nachrichten anheften"; seine Rolle muss über Team und Tester stehen.
-Die Rechte werden aus den Rollen berechnet, Kanal-Überschreibungen sieht der Plan nicht.
+Die Rechte werden aus den Rollen berechnet, Kanal-Überschreibungen sieht der Plan nicht. „Administrator" zählt als alle Rechte.
+
+**Ticket-Knopf in #tickets:** Mit `--post` setzt das Skript auch den Beitrag in #tickets (Kanal per `TICKET_CHANNEL_ID`
+oder Name). Die letzte Nachricht trägt den Knopf „Ticket öffnen" (`custom_id: ticket:open`); der Worker antwortet darauf mit der
+Wahl Lizenz kaufen / Support und legt einen privaten Thread an. Ein zweiter Lauf bearbeitet die Nachricht samt Knopf.
+Damit die Tickets funktionieren, braucht der Bot drei weitere Rechte: „Private Threads erstellen", „In Threads senden" und
+„Threads verwalten". Außerdem zieht ein privater Thread die Rollen Team und Admin nur über eine Erwähnung hinein; das geht,
+wenn die Rolle erwähnbar ist oder der Bot „@everyone, @here und alle Rollen erwähnen" hat. Fehlt eines davon, nennt der Plan es
+mit „Warnung", der Beitrag wird trotzdem gesetzt. Für Kanal-Überschreibungen von #tickets gilt dasselbe wie oben: nicht geprüft.
 
 ## Dateien und Grenzen
 
