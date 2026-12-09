@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { Flow } from './flow';
 import { registerIpc } from './ipc';
 import { devSamples, getScenario, mockService, setScenario } from '../mock/scenario';
+import { cleanOrphanedBuilds, loadSettings } from './storage';
 
 // Only an unpackaged build is a dev build. No CLI flag can turn dev mode on in a shipped app.
 const isDev = !app.isPackaged;
@@ -100,6 +101,8 @@ function createWindow(): BrowserWindow {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   lockDownSession();
+
+  cleanOrphanedBuilds(loadSettings().lastBuild ?? null);
 
   const win = createWindow();
   const flow = new Flow(mockService, isDev, getScenario(), isDev ? devSamples : null);

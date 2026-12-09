@@ -18,4 +18,6 @@ export class FtdiProbe implements DmaProbe {
   async fpgaInit(): Promise<Result<void>> { return NOT_IMPL(); }
   async firmwareVersion(): Promise<Result<{ version: string }>> { return NOT_IMPL(); }
   async flash(_filePath: string): Promise<Result<void>> { return NOT_IMPL(); }
+  async close(): Promise<Result<void>> { return NOT_IMPL(); }
+  async reopen(): Promise<Result<void>> { return NOT_IMPL(); }
 }

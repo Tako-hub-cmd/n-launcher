@@ -110,6 +110,23 @@ function readBackupVersion(backupDir: string): string | null {
   }
 }
 
+// ── Step timeout ──────────────────────────────────────────────────────────────
+
+const STEP_TIMEOUT_MS = 5_000;
+
+function timedStep<T>(p: Promise<T>): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('step-timeout')), STEP_TIMEOUT_MS)
+    ),
+  ]);
+}
+
+function stepTimeout(label: string): Result<void> {
+  return { ok: false, error: { code: 'E_TIMEOUT', message: `Schritt "${label}" hat zu lange gedauert (${STEP_TIMEOUT_MS / 1000} s).` } };
+}
+
 // ── Double-call guard ─────────────────────────────────────────────────────────
 
 let preflightRunning = false;
@@ -148,11 +165,10 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   // Step 1 — platform
   if (shouldRun()) {
     onCheck(running('platform', LABELS.platform));
-    const plat = await probe.platform();
-    if (!plat.ok) {
-      onCheck(failing('platform', LABELS.platform, plat.error.message));
-      return plat;
-    }
+    let plat: Result<void>;
+    try { plat = await timedStep(probe.platform()); }
+    catch { onCheck(failing('platform', LABELS.platform, 'Zeitüberschreitung.')); return stepTimeout(LABELS.platform); }
+    if (!plat.ok) { onCheck(failing('platform', LABELS.platform, plat.error.message)); return plat; }
     onCheck(passing('platform', LABELS.platform, 'Windows x64 — OK'));
   } else {
     onCheck(passing('platform', LABELS.platform, 'Windows x64 — übersprungen'));
@@ -161,11 +177,10 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   // Step 2 — DLLs
   if (shouldRun()) {
     onCheck(running('dll', LABELS.dll));
-    const dlls = await probe.dlls();
-    if (!dlls.ok) {
-      onCheck(failing('dll', LABELS.dll, dlls.error.message));
-      return dlls;
-    }
+    let dlls: Result<void>;
+    try { dlls = await timedStep(probe.dlls()); }
+    catch { onCheck(failing('dll', LABELS.dll, 'Zeitüberschreitung.')); return stepTimeout(LABELS.dll); }
+    if (!dlls.ok) { onCheck(failing('dll', LABELS.dll, dlls.error.message)); return dlls; }
     onCheck(passing('dll', LABELS.dll, 'ftd3xx.dll, leechcore.dll, vmm.dll — geladen'));
   } else {
     onCheck(passing('dll', LABELS.dll, '— übersprungen'));
@@ -174,11 +189,10 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   // Step 3 — enumerate (FTDI device)
   if (shouldRun()) {
     onCheck(running('ftdi', LABELS.ftdi));
-    const enumResult = await probe.enumerate();
-    if (!enumResult.ok) {
-      onCheck(failing('ftdi', LABELS.ftdi, enumResult.error.message));
-      return enumResult;
-    }
+    let enumResult: Result<{ serial: string }>;
+    try { enumResult = await timedStep(probe.enumerate()); }
+    catch { onCheck(failing('ftdi', LABELS.ftdi, 'Zeitüberschreitung.')); return stepTimeout(LABELS.ftdi); }
+    if (!enumResult.ok) { onCheck(failing('ftdi', LABELS.ftdi, enumResult.error.message)); return enumResult; }
     onCheck(passing('ftdi', LABELS.ftdi, `FTDI D3XX — Gerät gefunden (SN: ${enumResult.value.serial})`));
   } else {
     onCheck(passing('ftdi', LABELS.ftdi, '— übersprungen'));
@@ -187,11 +201,10 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   // Step 4 — open (LeechCore)
   if (shouldRun()) {
     onCheck(running('leechcore', LABELS.leechcore));
-    const openResult = await probe.open();
-    if (!openResult.ok) {
-      onCheck(failing('leechcore', LABELS.leechcore, openResult.error.message));
-      return openResult;
-    }
+    let openResult: Result<void>;
+    try { openResult = await timedStep(probe.open()); }
+    catch { onCheck(failing('leechcore', LABELS.leechcore, 'Zeitüberschreitung.')); return stepTimeout(LABELS.leechcore); }
+    if (!openResult.ok) { onCheck(failing('leechcore', LABELS.leechcore, openResult.error.message)); return openResult; }
     onCheck(passing('leechcore', LABELS.leechcore, 'LeechCore — Handle geöffnet'));
   } else {
     onCheck(passing('leechcore', LABELS.leechcore, '— übersprungen'));
@@ -200,11 +213,10 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   // Step 5 — FPGA init
   if (shouldRun()) {
     onCheck(running('fpga', LABELS.fpga));
-    const fpga = await probe.fpgaInit();
-    if (!fpga.ok) {
-      onCheck(failing('fpga', LABELS.fpga, fpga.error.message));
-      return fpga;
-    }
+    let fpga: Result<void>;
+    try { fpga = await timedStep(probe.fpgaInit()); }
+    catch { onCheck(failing('fpga', LABELS.fpga, 'Zeitüberschreitung.')); return stepTimeout(LABELS.fpga); }
+    if (!fpga.ok) { onCheck(failing('fpga', LABELS.fpga, fpga.error.message)); return fpga; }
     onCheck(passing('fpga', LABELS.fpga, 'FPGA — initialisiert'));
   } else {
     onCheck(passing('fpga', LABELS.fpga, '— übersprungen'));
@@ -213,7 +225,9 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   // Step 6 — firmware version + optional update
   if (shouldRun()) {
     onCheck(running('firmware', LABELS.firmware));
-    const fwResult = await probe.firmwareVersion();
+    let fwResult: Result<{ version: string }>;
+    try { fwResult = await timedStep(probe.firmwareVersion()); }
+    catch { onCheck(failing('firmware', LABELS.firmware, 'Zeitüberschreitung.')); return stepTimeout(LABELS.firmware); }
     if (!fwResult.ok) {
       onCheck(failing('firmware', LABELS.firmware, fwResult.error.message));
       return fwResult;
@@ -255,10 +269,20 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
       return { ok: false, error: { code: 'E_FW_FLASH', message: 'Firmware-Backup fehlgeschlagen. Flash abgebrochen.' } };
     }
 
+    // Close device handle before writing — FTDI requires a clean release.
+    let closeResult: Result<void>;
+    try { closeResult = await timedStep(probe.close()); }
+    catch { onCheck(failing('firmware', LABELS.firmware, 'Zeitüberschreitung beim Schließen des Geräts.')); return stepTimeout(LABELS.firmware); }
+    if (!closeResult.ok) {
+      onCheck(failing('firmware', LABELS.firmware, `Gerät konnte nicht geschlossen werden: ${closeResult.error.message}`));
+      return { ok: false, error: { code: 'E_FW_FLASH', message: 'Gerät vor Flash nicht schließbar.' } };
+    }
+
     onCheck({ id: 'firmware', label: LABELS.firmware,
       detail: `Firmware wird aktualisiert: ${currentVersion} → ${latestFirmwareVersion}…`, status: 'running' });
 
-    const flashResult = await probe.flash(latestPath);
+    const flashResult = await probe.flash(latestPath); // no step timeout — flash can take >5 s
+
     if (!flashResult.ok) {
       onCheck({ id: 'firmware', label: LABELS.firmware,
         detail: 'Flash fehlgeschlagen. Rollback auf Backup-Version…', status: 'running' });
@@ -266,23 +290,40 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
       const backupBinPath = path.join(backupDir, 'firmware-backup.bin');
       const backupVersion = readBackupVersion(backupDir);
       if (fs.existsSync(backupBinPath)) {
-        const rollbackResult = await probe.flash(backupBinPath);
+        const rollbackResult = await probe.flash(backupBinPath); // no timeout — rollback can take >5 s
+        await probe.reopen(); // best-effort: restore handle even on rollback failure
         if (!rollbackResult.ok) {
           onCheck(failing('firmware', LABELS.firmware,
             'Flash fehlgeschlagen. Rollback ebenfalls fehlgeschlagen — Gerät ggf. unbrauchbar.'));
           return { ok: false, error: { code: 'E_FW_FLASH',
             message: 'Firmware-Flash fehlgeschlagen und Rollback nicht möglich. Trenne das Gerät und wende dich an den Support.' } };
         }
+        onCheck(failing('firmware', LABELS.firmware,
+          `Firmware-Flash fehlgeschlagen. Rollback auf ${backupVersion ?? 'Backup'} ausgeführt.`));
+        return { ok: false, error: { code: 'E_FW_FLASH',
+          message: `Firmware-Flash fehlgeschlagen. ${backupVersion ? `Rollback auf v${backupVersion} ausgeführt.` : 'Rollback ausgeführt.'}` } };
+      } else {
+        await probe.reopen(); // best-effort: restore handle even without rollback
+        onCheck(failing('firmware', LABELS.firmware,
+          'Flash fehlgeschlagen. Kein Backup vorhanden — Rollback nicht möglich.'));
+        return { ok: false, error: { code: 'E_FW_FLASH',
+          message: 'Firmware-Flash fehlgeschlagen. Kein Backup vorhanden, Rollback nicht möglich.' } };
       }
-
-      onCheck(failing('firmware', LABELS.firmware,
-        `Firmware-Flash fehlgeschlagen. Rollback auf ${backupVersion ?? 'Backup'} ausgeführt.`));
-      return { ok: false, error: { code: 'E_FW_FLASH',
-        message: `Firmware-Flash fehlgeschlagen. ${backupVersion ? `Rollback auf v${backupVersion} ausgeführt.` : 'Rollback ausgeführt.'}` } };
     }
 
-    // Flash succeeded — re-read version to confirm device reports expected firmware.
-    const verifyResult = await probe.firmwareVersion();
+    // Flash succeeded — reopen device before verification.
+    let reopenResult: Result<void>;
+    try { reopenResult = await timedStep(probe.reopen()); }
+    catch { onCheck(failing('firmware', LABELS.firmware, 'Zeitüberschreitung beim Wiederöffnen des Geräts.')); return stepTimeout(LABELS.firmware); }
+    if (!reopenResult.ok) {
+      onCheck(failing('firmware', LABELS.firmware, `Flash erfolgreich, Gerät konnte nicht wieder geöffnet werden: ${reopenResult.error.message}`));
+      return { ok: false, error: { code: 'E_FW_FLASH', message: 'Reopen nach Flash fehlgeschlagen.' } };
+    }
+
+    // Verify version — re-read firmware to confirm device reports expected version.
+    let verifyResult: Result<{ version: string }>;
+    try { verifyResult = await timedStep(probe.firmwareVersion()); }
+    catch { onCheck(failing('firmware', LABELS.firmware, 'Zeitüberschreitung beim Lesen der Firmware-Version.')); return stepTimeout(LABELS.firmware); }
     if (!verifyResult.ok || verifyResult.value.version !== latestFirmwareVersion) {
       const actual = verifyResult.ok ? verifyResult.value.version : '?';
       onCheck(failing('firmware', LABELS.firmware,

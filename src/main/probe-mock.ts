@@ -75,4 +75,14 @@ export class MockProbe implements DmaProbe {
     }
     return ok(undefined);
   }
+
+  async close(): Promise<Result<void>> {
+    await delay();
+    return ok(undefined);
+  }
+
+  async reopen(): Promise<Result<void>> {
+    await delay();
+    return ok(undefined);
+  }
 }

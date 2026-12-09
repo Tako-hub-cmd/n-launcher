@@ -25,6 +25,10 @@ export interface DmaProbe {
   firmwareVersion(): Promise<Result<{ version: string }>>;
   /** Write a firmware image at `filePath` to the FPGA. */
   flash(filePath: string): Promise<Result<void>>;
+  /** Close the FTDI device handle. Must be called before flash(). */
+  close(): Promise<Result<void>>;
+  /** Reopen the FTDI device handle after close(). */
+  reopen(): Promise<Result<void>>;
 }
 
 // ── Shared result helpers ─────────────────────────────────────────────────────

@@ -13,7 +13,7 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_LICENCE_INVALID: { message: 'Ungültiger oder bereits eingelöster Schlüssel.', recommendation: 'Prüfe den Schlüssel und versuche es erneut.' },
   E_LICENCE_EXPIRED: { message: 'Lizenz abgelaufen.',                             recommendation: 'Verlängere die Lizenz oder löse einen neuen Schlüssel ein.' },
   E_LICENCE_REVOKED: { message: 'Lizenz widerrufen.',                             recommendation: 'Wende dich an den Support.' },
-  E_HWID_MISMATCH:   { message: 'Lizenz an anderes Gerät gebunden.',              recommendation: 'Nutzung auf 2 Geräten pro 30 Tage begrenzt.' },
+  E_HWID_MISMATCH:   { message: 'Lizenz an anderes Gerät gebunden.',              recommendation: 'Löse einen Gerätewechsel über den Support aus.' },
   E_HWID_QUOTA:      { message: 'Gerätewechsel-Kontingent aufgebraucht.',         recommendation: 'Wende dich an den Support.' },
   E_BANNED:          { message: 'Account gesperrt.',                              recommendation: 'Wende dich an den Support.' },
   E_RATE_LIMIT:      { message: 'Zu viele Anfragen.',                             recommendation: 'Warte einen Moment und versuche es erneut.' },
@@ -23,9 +23,9 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_INTEGRITY:       { message: 'Datei-Integrität verletzt.',                     recommendation: 'Installiere die Anwendung neu.' },
   E_TIMEOUT:         { message: 'Zeitüberschreitung.',                            recommendation: 'Prüfe deine Internetverbindung.' },
   E_NOT_IMPLEMENTED: { message: 'Funktion noch nicht implementiert.',              recommendation: 'Diese Funktion ist in der aktuellen Version noch nicht verfügbar.' },
-  E_BUSY:            { message: 'Eine Prüfung läuft bereits.',                   recommendation: 'Bitte warten und dann erneut versuchen.' },
+  E_BUSY:            { message: 'Eine Prüfung läuft bereits.',                    recommendation: 'Bitte warten und dann erneut versuchen.' },
   E_FW_MISMATCH:     { message: 'Firmware-Version stimmt nicht überein.',         recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
-  E_FW_FLASH:        { message: 'Firmware-Flash fehlgeschlagen.',                  recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
+  E_FW_FLASH:        { message: 'Firmware-Flash fehlgeschlagen.',                 recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
 };
 
 /** Returns the table entry for a code, or a generic fallback. */
