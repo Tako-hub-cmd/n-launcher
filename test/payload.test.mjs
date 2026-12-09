@@ -1,0 +1,230 @@
+// Payload: signature verification, download, cleanup. Run: node --test test/payload.test.mjs
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+// payload.ts imports crypto (node:crypto), fs, http, etc. — no Electron needed.
+// But the keys.ts file tries to load: stub it so we don't bring in production keys.
+const ELECTRON_STUB = `export const app = {}; export const ipcMain = { handle() {}, removeHandler() {} };`;
+const stubElectron = {
+  name: 'stub-electron',
+  setup(b) {
+    b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }));
+    b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: ELECTRON_STUB, loader: 'js' }));
+  },
+};
+
+let mod, dir;
+
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'nl-payload-'));
+  const out = join(dir, 'bundle.mjs');
+  await build({
+    stdin: {
+      contents: "export * from './src/main/payload'; export * from './src/main/api';",
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    outfile: out,
+    logLevel: 'error',
+    plugins: [stubElectron],
+  });
+  mod = await import(pathToFileURL(out).href);
+});
+
+after(() => rm(dir, { recursive: true, force: true }));
+
+// ── Test keypair ─────────────────────────────────────────────────────────────
+
+const { publicKey: sigPub, privateKey: sigPriv } = crypto.generateKeyPairSync('ed25519');
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function makeManifestFields(overrides = {}) {
+  return { version: '1.0.0', file: 'payload.bin', sha256: 'abc', size: 42, keyEnvelope: 'env', ...overrides };
+}
+
+function signManifest(fields) {
+  // Must match payload.ts canonicalize: JSON.stringify(fields, sortedKeys)
+  const sorted = JSON.stringify(fields, Object.keys(fields).sort());
+  const signature = crypto.sign(null, Buffer.from(sorted, 'utf8'), sigPriv).toString('base64');
+  return { ...fields, signature };
+}
+
+function fakeServer(routes = {}) {
+  return new Promise(resolve => {
+    const calls = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', c => { body += c; });
+      req.on('end', () => {
+        const url = new URL(req.url, 'http://x');
+        calls.push({ method: req.method, path: url.pathname });
+        const send = (status, json) => {
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(json));
+        };
+        const route = routes[url.pathname];
+        if (route) return route(url, send, body);
+        send(404, { ok: false, error: { code: 'E_NOT_FOUND', message: 'nope' } });
+      });
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const base = `http://127.0.0.1:${server.address().port}`;
+      resolve({
+        calls,
+        base,
+        close: () => new Promise(cr => {
+          try { server.closeAllConnections(); } catch {}
+          server.close(cr);
+        }),
+      });
+    });
+  });
+}
+
+function makeDeps(apiBase, fetchFn, extra = {}) {
+  return {
+    api: mod.createApi(apiBase, fetch),
+    fetchFn: fetchFn ?? fetch,
+    sessionToken: 'T1',
+    hwid: 'H'.repeat(64),
+    sessionId: 'sess-' + Math.random().toString(36).slice(2),
+    nonce: 'N1',
+    endpoint: 'http://127.0.0.1:1',
+    logPath: join(dir, 'launcher.log'),
+    signingKey: sigPub,
+    ...extra,
+  };
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+test('valid signature: fetchManifest succeeds', async () => {
+  const fields = makeManifestFields();
+  const manifest = signManifest(fields);
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch));
+  const r = await manager.fetchManifest();
+  await w.close();
+  assert.equal(r.ok, true);
+  assert.equal(r.value.version, '1.0.0');
+  assert.equal(r.value.size, 42);
+});
+
+test('tampered manifest: E_MANIFEST_SIGNATURE before any download request', async () => {
+  const fields = makeManifestFields();
+  const manifest = signManifest(fields);
+  const tampered = { ...manifest, size: 999 }; // tamper AFTER signing
+
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...tampered }),
+    '/payload/download-url': (_u, send) => send(200, { ok: true, url: 'http://never' }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch));
+  const r = await manager.fetchManifest();
+  await w.close();
+
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_MANIFEST_SIGNATURE');
+  // download-url must NOT have been requested
+  assert.equal(w.calls.filter(c => c.path === '/payload/download-url').length, 0);
+});
+
+test('download with correct size returns Buffer', async () => {
+  const payload = Buffer.from('hello-payload');
+  const fields = makeManifestFields({ size: payload.length });
+  const manifest = signManifest(fields);
+
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+    '/payload/download-url': (_u, send) => send(200, { ok: true, url: 'http://fake/file', expiresAt: 0 }),
+  });
+
+  // fakeFetch ignores the URL and returns the payload bytes
+  const fakeFetch = async (_url, _init) => new Response(payload);
+
+  const manager = new mod.PayloadManager(makeDeps(w.base, fakeFetch));
+  await manager.fetchManifest();
+  const r = await manager.download(new AbortController().signal);
+  await w.close();
+
+  assert.equal(r.ok, true);
+  assert.equal(r.value.length, payload.length);
+  assert.deepEqual([...r.value], [...payload]);
+});
+
+test('download: size mismatch → E_PAYLOAD_SIZE', async () => {
+  const payload = Buffer.from('hello-payload');
+  // Manifest claims a different size
+  const fields = makeManifestFields({ size: 999 });
+  const manifest = signManifest(fields);
+
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+    '/payload/download-url': (_u, send) => send(200, { ok: true, url: 'http://fake/file', expiresAt: 0 }),
+  });
+
+  const fakeFetch = async (_url, _init) => new Response(payload);
+  const manager = new mod.PayloadManager(makeDeps(w.base, fakeFetch));
+  await manager.fetchManifest();
+  const r = await manager.download(new AbortController().signal);
+  await w.close();
+
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_PAYLOAD_SIZE');
+});
+
+test('waitForTarget timeout: E_TARGET_TIMEOUT and materialize file is gone', async () => {
+  const w = await fakeServer({
+    '/session/revoke': (_u, send) => send(200, { ok: true }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch, {
+    isRunning: async () => false,
+  }));
+
+  // Materialize a file first
+  const matResult = await manager.materialize(Buffer.from('some-data'));
+  assert.equal(matResult.ok, true, 'materialize should succeed');
+  const matPath = matResult.value;
+  assert.ok(fs.existsSync(matPath), 'file should exist before timeout');
+
+  // Short timeout to avoid a slow test
+  const r = await manager.waitForTarget(50);
+  await w.close();
+
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_TARGET_TIMEOUT');
+  assert.ok(!fs.existsSync(matPath), 'materialized file should be deleted by cleanup');
+});
+
+test('cleanup after materialize removes the file; idempotent', async () => {
+  const w = await fakeServer({
+    '/session/revoke': (_u, send) => send(200, { ok: true }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch));
+
+  const r = await manager.materialize(Buffer.from('some-data'));
+  assert.equal(r.ok, true);
+  const filePath = r.value;
+  assert.ok(fs.existsSync(filePath), 'file should exist before cleanup');
+
+  await manager.cleanup();
+  assert.ok(!fs.existsSync(filePath), 'file should be gone after cleanup');
+
+  // Calling cleanup a second time must not throw
+  await manager.cleanup();
+  await w.close();
+});

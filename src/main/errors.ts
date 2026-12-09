@@ -28,7 +28,11 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_BUSY:            { message: 'Eine Prüfung läuft bereits.',                    recommendation: 'Bitte warten und dann erneut versuchen.' },
   E_FW_MISMATCH:     { message: 'Firmware-Version stimmt nicht überein.',         recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
   E_FW_FLASH:        { message: 'Firmware-Flash fehlgeschlagen.',                 recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
-  E_FORBIDDEN:       { message: 'Keine Berechtigung für diese Aktion.',           recommendation: 'Wende dich an den Administrator.' },
+  E_FORBIDDEN:          { message: 'Keine Berechtigung für diese Aktion.',           recommendation: 'Wende dich an den Administrator.' },
+  E_MANIFEST_SIGNATURE: { message: 'Manifest-Signatur ungültig.',                  recommendation: 'Starte die Anwendung neu oder installiere sie neu.' },
+  E_TARGET_TIMEOUT:     { message: 'Ziel-Prozess nicht gestartet.',                recommendation: 'Starte DayZ_x64.exe und versuche es erneut.' },
+  E_SESSION_LOST:       { message: 'Verbindung zum Payload unterbrochen.',          recommendation: 'Starte den Launcher neu.' },
+  E_PAYLOAD_SIZE:       { message: 'Payload-Größe stimmt nicht überein.',           recommendation: 'Prüfe deine Internetverbindung und lade erneut.' },
 };
 
 /** Returns the table entry for a code, or a generic fallback. */
