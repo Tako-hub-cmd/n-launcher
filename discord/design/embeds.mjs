@@ -68,6 +68,21 @@ export const TIERS = [
 // Prices set by the owner on 2026-12-09.
 export const PRICES = { '1d': '3 €', '3d': '6 €', '1w': '10 €', '1m': '18 €', lifetime: '60 €' };
 
+// Worst-case length of a text once its placeholders are resolved (20-digit IDs). pack() measures
+// with this, so a post split here still fits after the sender fills in real IDs and values.
+const PLACEHOLDER = /\{\{(e:([a-z_]+)|#([a-z_]+)|@([^}]+)|url:#([a-z_]+)|asset:([^}]+)|var:([a-z_0-9]+))\}\}/g;
+const WORST_ID = '9'.repeat(20);
+const worstText = (text) => (typeof text === 'string' ? text.replace(PLACEHOLDER, (_, __, em, chan, role, url, asset) =>
+  em ? `<:${em}:${WORST_ID}>` : chan ? `<#${WORST_ID}>` : role ? `<@&${WORST_ID}>`
+    : url ? `https://discord.com/channels/${WORST_ID}/${WORST_ID}` : asset ? `attachment://${asset}` : 'v'.repeat(120)) : text);
+const worstEmbed = (em) => ({
+  ...em,
+  title: worstText(em.title),
+  description: worstText(em.description),
+  fields: em.fields?.map((f) => ({ name: worstText(f.name), value: worstText(f.value) })),
+  author: em.author && { name: worstText(em.author.name) },
+});
+
 // Splits embeds into messages within Discord's limits (10 embeds, 6000 characters per message).
 // The footer goes on the last embed of each message; header files only on the first message.
 export function pack(embeds, { files, area, content, components } = {}) {
@@ -75,7 +90,7 @@ export function pack(embeds, { files, area, content, components } = {}) {
   let cur = [];
   let size = 0;
   for (const em of embeds) {
-    const n = embedChars({ ...em, footer: footer(area) });
+    const n = embedChars(worstEmbed({ ...em, footer: footer(area) }));
     if (cur.length && (cur.length === 10 || size + n > 6000)) { messages.push(cur); cur = []; size = 0; }
     cur.push(em); size += n;
   }
@@ -583,8 +598,6 @@ export const POSTS = [
 export const TEMPLATES = { download, statusBoard, incident, changelog, ankuendigung, fehlercodes, keyCreated };
 
 // --- placeholder resolution ------------------------------------------------------------
-
-const PLACEHOLDER = /\{\{(e:([a-z_]+)|#([a-z_]+)|@([^}]+)|url:#([a-z_]+)|asset:([^}]+)|var:([a-z_0-9]+))\}\}/g;
 
 // ctx: { emoji(name), channel(key), role(name), channelUrl(key), asset(path), var(name) } -> string
 export function resolveText(text, ctx) {
