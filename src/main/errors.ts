@@ -1,0 +1,33 @@
+/** Central table mapping every known error code to a user-facing sentence and recommendation. */
+export interface ErrorEntry {
+  message: string;
+  recommendation: string;
+}
+
+export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
+  E_AUTH_CODE:       { message: 'Autorisierungsfehler bei Discord.',              recommendation: 'Melde dich erneut an.' },
+  E_AUTH_STATE:      { message: 'CSRF-Schutz ausgelöst.',                         recommendation: 'Starte die Anmeldung erneut.' },
+  E_AUTH_TIMEOUT:    { message: 'Anmeldung abgelaufen.',                          recommendation: 'Versuche die Anmeldung in 120 Sekunden erneut.' },
+  E_GUILD_MISSING:   { message: 'Kein Mitglied des Discord-Servers.',             recommendation: 'Tritt dem Server bei und starte neu.' },
+  E_GUILD_TIMEOUT:   { message: 'Zeitüberschreitung beim Server-Check.',          recommendation: 'Tritt dem Server bei und versuche es erneut.' },
+  E_LICENCE_INVALID: { message: 'Ungültiger oder bereits eingelöster Schlüssel.', recommendation: 'Prüfe den Schlüssel und versuche es erneut.' },
+  E_LICENCE_EXPIRED: { message: 'Lizenz abgelaufen.',                             recommendation: 'Verlängere die Lizenz oder löse einen neuen Schlüssel ein.' },
+  E_LICENCE_REVOKED: { message: 'Lizenz widerrufen.',                             recommendation: 'Wende dich an den Support.' },
+  E_HWID_MISMATCH:   { message: 'Lizenz an anderes Gerät gebunden.',              recommendation: 'Nutzung auf 2 Geräten pro 30 Tage begrenzt.' },
+  E_HWID_QUOTA:      { message: 'Gerätewechsel-Kontingent aufgebraucht.',         recommendation: 'Wende dich an den Support.' },
+  E_BANNED:          { message: 'Account gesperrt.',                              recommendation: 'Wende dich an den Support.' },
+  E_RATE_LIMIT:      { message: 'Zu viele Anfragen.',                             recommendation: 'Warte einen Moment und versuche es erneut.' },
+  E_DMA_NOT_FOUND:   { message: 'DMA-Gerät nicht gefunden.',                      recommendation: 'Prüfe die USB-Verbindung und starte neu.' },
+  E_FPGA_INIT:       { message: 'FPGA konnte nicht initialisiert werden.',         recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
+  E_CHECKSUM:        { message: 'Download-Prüfsumme ungültig.',                   recommendation: 'Prüfe deine Internetverbindung und lade erneut.' },
+  E_INTEGRITY:       { message: 'Datei-Integrität verletzt.',                     recommendation: 'Installiere die Anwendung neu.' },
+  E_TIMEOUT:         { message: 'Zeitüberschreitung.',                            recommendation: 'Prüfe deine Internetverbindung.' },
+};
+
+/** Returns the table entry for a code, or a generic fallback. */
+export function lookupError(code: string): ErrorEntry {
+  return ERROR_TABLE[code] ?? {
+    message: 'Unbekannter Fehler.',
+    recommendation: 'Starte die Anwendung neu oder wende dich an den Support.',
+  };
+}

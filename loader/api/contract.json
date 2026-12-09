@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "_comment": "Machine-generated from src/types/index.ts and src/mock/scenario.ts. The mock service is the reference implementation; keep this file in sync when types change.",
+  "version": "1.0.0",
+
+  "screens": ["splash", "login", "guild", "license", "preflight", "download", "ready", "error"],
+
+  "scenarios": {
+    "happy": "Normal happy path — boot, login, guild member, valid key, all checks pass, download, launch.",
+    "guild_wait": "User is not a guild member; waits for the poll to detect membership.",
+    "slow_download": "Download proceeds at reduced speed with realistic progress updates.",
+    "rate_limit": "Service returns E_RATE_LIMIT on first guild check, retries succeed.",
+    "license_invalid": "Service returns E_LICENCE_INVALID on redeem — shown inline on license screen.",
+    "license_expired": "Service returns E_LICENCE_EXPIRED on redeem — shown inline.",
+    "hwid_mismatch": "Service returns E_HWID_MISMATCH on redeem — shown inline.",
+    "hwid_quota": "Service returns E_HWID_QUOTA on redeem — shown inline.",
+    "preflight_fail": "FPGA init check fails; retry button appears.",
+    "checksum_fail": "Download completes but checksum is invalid; error screen shown.",
+    "banned": "Service returns E_BANNED after login; error screen shown without retry."
+  },
+
+  "ipc_channels": {
+    "app:get-state": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "$AppState"
+    },
+    "app:login": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void",
+      "note": "Triggers PKCE OAuth flow; state updates arrive via state:update"
+    },
+    "app:open-invite": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void",
+      "security": "URL validated against discord.gg and discord.com allowlist before shell.openExternal"
+    },
+    "app:redeem": {
+      "direction": "renderer→main",
+      "args": [{ "name": "key", "type": "string", "pattern": "^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$", "maxLength": 14 }],
+      "result": "void",
+      "note": "Pattern enforced in both renderer (input mask) and main (pre-call check)"
+    },
+    "app:preflight-retry": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void"
+    },
+    "app:launch": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void"
+    },
+    "app:error-retry": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void",
+      "note": "Only active when error.canRetry is true (RETRYABLE_ERRORS)"
+    },
+    "app:error-back": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void"
+    },
+    "window:minimize": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void"
+    },
+    "window:close": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void"
+    },
+    "dev:set-scenario": {
+      "direction": "renderer→main",
+      "args": [{ "name": "scenario", "type": "ScenarioName" }],
+      "result": "void",
+      "devOnly": true
+    },
+    "dev:jump": {
+      "direction": "renderer→main",
+      "args": [{ "name": "screen", "type": "ScreenName" }],
+      "result": "void",
+      "devOnly": true
+    },
+    "state:update": {
+      "direction": "main→renderer",
+      "type": "broadcast",
+      "payload": "$AppState",
+      "note": "Pushed by main on every state mutation"
+    }
+  },
+
+  "service_methods": {
+    "boot": {
+      "description": "Run startup checks: integrity verification, safeStorage token load, cleanup orphaned builds.",
+      "onStep_progress": "0–100",
+      "onStep_text": "string",
+      "result_ok": "void",
+      "result_error": ["E_INTEGRITY", "E_TIMEOUT"]
+    },
+    "login": {
+      "description": "PKCE S256 OAuth with Discord. Loopback server on random port 49152–65535, 120s timeout.",
+      "onStatus_text": "string",
+      "result_ok": { "user": "string — Discord username#discriminator" },
+      "result_error": ["E_AUTH_CODE", "E_AUTH_STATE", "E_AUTH_TIMEOUT"]
+    },
+    "checkGuild": {
+      "description": "Check whether the authenticated user is a member of the required Discord server.",
+      "result_ok": { "isMember": "boolean", "inviteUrl": "string — https://discord.gg/* when not a member" },
+      "result_error": ["E_GUILD_MISSING", "E_RATE_LIMIT", "E_TIMEOUT"],
+      "polling_note": "Called at startup and every 5s (max 60 polls = 5 min) until isMember is true or E_GUILD_TIMEOUT"
+    },
+    "redeem": {
+      "description": "Redeem a license key against the current machine's HWID hash.",
+      "args": [
+        { "name": "key", "type": "string", "pattern": "^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$" },
+        { "name": "hwid", "type": "string — SHA-256 hex, 64 chars" }
+      ],
+      "result_ok": { "expiresInDays": "number" },
+      "result_error_inline": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
+      "result_error_screen": ["E_LICENCE_REVOKED", "E_BANNED", "E_RATE_LIMIT", "E_TIMEOUT"]
+    },
+    "preflight": {
+      "description": "Run all 6 hardware checks in sequence.",
+      "checks": ["platform", "dll", "ftdi", "leechcore", "fpga", "firmware"],
+      "onCheck": "$PreflightCheck",
+      "result_ok": "void",
+      "result_error": ["E_FPGA_INIT", "E_DMA_NOT_FOUND", "E_TIMEOUT"]
+    },
+    "download": {
+      "description": "Download and verify payload. Cancelled via AbortSignal.",
+      "onProgress": "$DownloadProgress",
+      "result_ok": "void",
+      "result_error": ["E_CHECKSUM", "E_RATE_LIMIT", "E_TIMEOUT"],
+      "note": "No SERVICE_TIMEOUT_MS applied here — download has its own AbortSignal"
+    },
+    "launch": {
+      "description": "Launch the payload process.",
+      "result_ok": "void",
+      "result_error": ["E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT"]
+    }
+  },
+
+  "error_codes": {
+    "E_AUTH_CODE":       { "message": "Autorisierungsfehler bei Discord.",              "recommendation": "Melde dich erneut an.",                                            "inline": false, "retryable": false },
+    "E_AUTH_STATE":      { "message": "CSRF-Schutz ausgelöst.",                         "recommendation": "Starte die Anmeldung erneut.",                                      "inline": false, "retryable": false },
+    "E_AUTH_TIMEOUT":    { "message": "Anmeldung abgelaufen.",                          "recommendation": "Versuche die Anmeldung in 120 Sekunden erneut.",                    "inline": false, "retryable": false },
+    "E_GUILD_MISSING":   { "message": "Kein Mitglied des Discord-Servers.",             "recommendation": "Tritt dem Server bei und starte neu.",                              "inline": false, "retryable": false },
+    "E_GUILD_TIMEOUT":   { "message": "Zeitüberschreitung beim Server-Check.",          "recommendation": "Tritt dem Server bei und versuche es erneut.",                       "inline": false, "retryable": false },
+    "E_LICENCE_INVALID": { "message": "Ungültiger oder bereits eingelöster Schlüssel.", "recommendation": "Prüfe den Schlüssel und versuche es erneut.",                       "inline": true,  "retryable": false },
+    "E_LICENCE_EXPIRED": { "message": "Lizenz abgelaufen.",                             "recommendation": "Verlängere die Lizenz oder löse einen neuen Schlüssel ein.",        "inline": true,  "retryable": false },
+    "E_LICENCE_REVOKED": { "message": "Lizenz widerrufen.",                             "recommendation": "Wende dich an den Support.",                                        "inline": false, "retryable": false },
+    "E_HWID_MISMATCH":   { "message": "Lizenz an anderes Gerät gebunden.",              "recommendation": "Nutzung auf 2 Geräten pro 30 Tage begrenzt.",                       "inline": true,  "retryable": false },
+    "E_HWID_QUOTA":      { "message": "Gerätewechsel-Kontingent aufgebraucht.",         "recommendation": "Wende dich an den Support.",                                        "inline": true,  "retryable": false },
+    "E_BANNED":          { "message": "Account gesperrt.",                              "recommendation": "Wende dich an den Support.",                                        "inline": false, "retryable": false },
+    "E_RATE_LIMIT":      { "message": "Zu viele Anfragen.",                             "recommendation": "Warte einen Moment und versuche es erneut.",                        "inline": false, "retryable": true  },
+    "E_DMA_NOT_FOUND":   { "message": "DMA-Gerät nicht gefunden.",                      "recommendation": "Prüfe die USB-Verbindung und starte neu.",                           "inline": false, "retryable": true  },
+    "E_FPGA_INIT":       { "message": "FPGA konnte nicht initialisiert werden.",        "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.",   "inline": false, "retryable": true  },
+    "E_CHECKSUM":        { "message": "Download-Prüfsumme ungültig.",                   "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                   "inline": false, "retryable": false },
+    "E_INTEGRITY":       { "message": "Datei-Integrität verletzt.",                     "recommendation": "Installiere die Anwendung neu.",                                    "inline": false, "retryable": false },
+    "E_TIMEOUT":         { "message": "Zeitüberschreitung.",                            "recommendation": "Prüfe deine Internetverbindung.",                                   "inline": false, "retryable": false }
+  },
+
+  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT"],
+  "inline_license_errors": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
+
+  "types": {
+    "$AppState": {
+      "screen": "ScreenName",
+      "busy": "boolean",
+      "splash": { "progress": "number 0–100", "text": "string" },
+      "login": { "text": "string" },
+      "guild": { "text": "string", "inviteUrl": "string", "pollsLeft": "number 0–60" },
+      "license": { "text": "string", "error": "string — empty when no error" },
+      "preflight": { "text": "string", "checks": "$PreflightCheck[]", "failed": "boolean" },
+      "download": "$DownloadProgress & { text: string }",
+      "ready": { "text": "string", "expiresInDays": "number" },
+      "error": "$ErrorView | null",
+      "dev": { "enabled": "boolean", "scenario": "ScenarioName" }
+    },
+    "$PreflightCheck": {
+      "id": "CheckId — platform | dll | ftdi | leechcore | fpga | firmware",
+      "label": "string",
+      "status": "pending | running | pass | fail",
+      "detail": "string"
+    },
+    "$DownloadProgress": {
+      "receivedBytes": "number",
+      "totalBytes": "number",
+      "bytesPerSecond": "number",
+      "checksum": "pending | verifying | valid | invalid",
+      "checksumValue": "string — SHA-256 hex when known, empty otherwise"
+    },
+    "$ErrorView": {
+      "code": "string",
+      "message": "string",
+      "canRetry": "boolean — true only for RETRYABLE_ERRORS",
+      "canGoBack": "boolean"
+    }
+  },
+
+  "security_notes": {
+    "access_token": "In-memory only. Never written to disk or logged.",
+    "refresh_token": "Encrypted at rest via Electron safeStorage (Windows DPAPI). Path: userData/rt.bin. Deleted on decryption failure.",
+    "hwid_hash": "Computed fresh each session (cached in process memory). Only the SHA-256 hash leaves the device.",
+    "license_key": "Not persisted. Validated server-side on every session.",
+    "shell_openExternal": "Allowed only for https://discord.gg/* and https://discord.com/*.",
+    "single_instance": "Enforced via app.requestSingleInstanceLock() (Electron mutex, not file).",
+    "integrity_manifest": "dist/integrity.json generated at build time by scripts/gen-integrity.mjs.",
+    "log_redaction": "Sensitive fields (access_token, refresh_token, hwid, etc.) redacted by field name. Bearer tokens stripped from raw message strings.",
+    "service_timeout": "All single-shot service calls hard-timeout at 15s. Download uses AbortSignal instead."
+  }
+}

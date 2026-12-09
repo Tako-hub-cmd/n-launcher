@@ -1,0 +1,49 @@
+{
+  "name": "n-launcher",
+  "productName": "N Launcher",
+  "version": "1.0.0",
+  "description": "Sichere Electron-Launcher-Oberfläche (nur Frontend, Daten aus Mock)",
+  "private": true,
+  "main": "dist/main/main.js",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "check:static": "node scripts/check-static.mjs",
+    "test:smoke": "node scripts/smoke.mjs",
+    "verify": "npm run typecheck && npm run build && npm run check:static && npm run test:smoke",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder --win nsis",
+    "fuses": "node scripts/read-fuses.mjs"
+  },
+  "build": {
+    "appId": "dev.local.n-launcher",
+    "productName": "N Launcher",
+    "directories": { "output": "release" },
+    "files": ["dist/**/*", "!dist/**/*.map", "package.json"],
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeCliInspectArguments": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableCookieEncryption": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
+    "win": { "target": "nsis" }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "electron@45.6.2": true,
+    "esbuild@0.28.2": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

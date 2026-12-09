@@ -1,0 +1,366 @@
+import type { AppState, LauncherService, PreflightCheck, ScenarioName, ScreenName, ServiceError } from '../types';
+import { emptyDownload, INLINE_LICENSE_ERRORS, LICENSE_PATTERN, pendingChecks, RETRYABLE_ERRORS } from '../types';
+import { computeHwid } from './hardware';
+
+type Listener = (state: AppState) => void;
+export type DevSamples = Record<ScreenName, Partial<AppState>>;
+
+// Hard timeout for all single-shot service calls (not download, which has AbortSignal).
+const SERVICE_TIMEOUT_MS = 15_000;
+const E_TIMEOUT: ServiceError = {
+  code: 'E_TIMEOUT',
+  message: 'Zeitüberschreitung. Prüfe deine Internetverbindung.',
+};
+
+function withTimeout<T>(p: Promise<T>): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('timeout')), SERVICE_TIMEOUT_MS),
+    ),
+  ]);
+}
+
+function initialState(devEnabled: boolean, scenario: ScenarioName): AppState {
+  return {
+    screen: 'splash',
+    busy: false,
+    splash: { progress: 0, text: 'Wird gestartet…' },
+    login: { text: '' },
+    guild: { text: '', inviteUrl: '', pollsLeft: 0 },
+    license: { text: '', error: '' },
+    preflight: { text: '', checks: pendingChecks(), failed: false },
+    download: { ...emptyDownload(), text: '' },
+    ready: { text: '', expiresInDays: 0 },
+    error: null,
+    dev: { enabled: devEnabled, scenario },
+  };
+}
+
+/** Drives the screen sequence. Knows nothing about IPC or windows. */
+export class Flow {
+  private state: AppState;
+  private listeners = new Set<Listener>();
+  private generation = 0;
+  private abort: AbortController | null = null;
+  private guildPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private onErrorRetry: (() => void) | null = null;
+  private onErrorBack: (() => void) | null = null;
+
+  constructor(
+    private readonly service: LauncherService,
+    devEnabled: boolean,
+    scenario: ScenarioName,
+    private readonly samples: DevSamples | null = null,
+  ) {
+    this.state = initialState(devEnabled, scenario);
+  }
+
+  getState(): AppState {
+    return structuredClone(this.state);
+  }
+
+  subscribe(fn: Listener): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private set(patch: Partial<AppState>): void {
+    this.state = { ...this.state, ...patch };
+    const snapshot = this.getState();
+    for (const fn of this.listeners) fn(snapshot);
+  }
+
+  /** Cancels whatever async step is running; returns a token that stays valid until the next cancel. */
+  private cancel(): number {
+    this.abort?.abort();
+    this.abort = null;
+    if (this.guildPollTimer !== null) {
+      clearTimeout(this.guildPollTimer);
+      this.guildPollTimer = null;
+    }
+    return ++this.generation;
+  }
+
+  private alive(token: number): boolean {
+    return token === this.generation;
+  }
+
+  async start(): Promise<void> {
+    const t = this.cancel();
+    this.set({ ...initialState(this.state.dev.enabled, this.state.dev.scenario) });
+    await this.service.boot((p, text) => {
+      if (this.alive(t)) this.set({ splash: { progress: p, text } });
+    });
+    if (this.alive(t)) this.set({ screen: 'login', login: { text: 'Noch nicht angemeldet.' } });
+  }
+
+  async login(): Promise<void> {
+    if (this.state.screen !== 'login' || this.state.busy) return;
+    const t = this.cancel();
+    this.set({ busy: true });
+    const r = await this.service.login(text => {
+      if (this.alive(t)) this.set({ login: { text } });
+    });
+    if (!this.alive(t)) return;
+    if (!r.ok) {
+      this.set({ busy: false, login: { text: `${r.error.code} · ${r.error.message}` } });
+      return;
+    }
+    this.set({ busy: false, login: { text: `Angemeldet als ${r.value.user}` } });
+    void this.runGuildCheck(t);
+  }
+
+  private async runGuildCheck(loginToken: number): Promise<void> {
+    if (!this.alive(loginToken)) return;
+    const t = this.cancel();
+    this.set({
+      busy: true,
+      screen: 'guild',
+      guild: { text: 'Server-Mitgliedschaft wird geprüft…', inviteUrl: '', pollsLeft: 60 },
+    });
+
+    let r;
+    try {
+      r = await withTimeout(this.service.checkGuild());
+    } catch {
+      if (!this.alive(t)) return;
+      this.showError(E_TIMEOUT, () => void this.runGuildCheck(t), () => this.toLogin());
+      return;
+    }
+    if (!this.alive(t)) return;
+
+    if (!r.ok) {
+      this.showError(r.error, () => void this.runGuildCheck(t), () => this.toLogin());
+      return;
+    }
+
+    if (r.value.isMember) {
+      this.set({ busy: false });
+      this.toLicense();
+      return;
+    }
+
+    this.set({
+      busy: false,
+      guild: { text: 'Du bist noch kein Mitglied. Tritt dem Server bei.', inviteUrl: r.value.inviteUrl, pollsLeft: 60 },
+    });
+    void this.pollGuild(t, 60, r.value.inviteUrl);
+  }
+
+  private async pollGuild(token: number, pollsLeft: number, inviteUrl: string): Promise<void> {
+    if (!this.alive(token) || pollsLeft <= 0) {
+      if (this.alive(token)) {
+        this.showError(
+          { code: 'E_GUILD_TIMEOUT', message: 'Zeitüberschreitung. Tritt dem Server bei und versuche es erneut.' },
+          () => void this.runGuildCheck(token),
+          () => this.toLogin(),
+        );
+      }
+      return;
+    }
+
+    // Cancellable 5-second wait: cleared in cancel() so navigation away stops the loop immediately.
+    await new Promise<void>(resolve => {
+      this.guildPollTimer = setTimeout(() => {
+        this.guildPollTimer = null;
+        resolve();
+      }, 5_000);
+    });
+    if (!this.alive(token)) return;
+
+    this.set({ guild: { ...this.state.guild, pollsLeft: pollsLeft - 1 } });
+
+    let r;
+    try {
+      r = await withTimeout(this.service.checkGuild());
+    } catch {
+      if (!this.alive(token)) return;
+      this.showError(E_TIMEOUT, () => void this.runGuildCheck(token), () => this.toLogin());
+      return;
+    }
+    if (!this.alive(token)) return;
+
+    if (!r.ok) {
+      this.showError(r.error, () => void this.runGuildCheck(token), () => this.toLogin());
+      return;
+    }
+
+    if (r.value.isMember) {
+      this.set({ busy: false });
+      this.toLicense();
+      return;
+    }
+
+    void this.pollGuild(token, pollsLeft - 1, inviteUrl);
+  }
+
+  async redeem(key: string): Promise<void> {
+    if (this.state.screen !== 'license' || this.state.busy) return;
+    if (!LICENSE_PATTERN.test(key)) {
+      this.set({ license: { ...this.state.license, error: 'Format: XXXX-XXXX-XXXX, nur Buchstaben und Ziffern.' } });
+      return;
+    }
+    const t = this.cancel();
+    this.set({ busy: true, license: { text: 'Hardware wird geprüft…', error: '' } });
+
+    const hwid = await computeHwid();
+    if (!this.alive(t)) return;
+    if (!hwid.ok) {
+      this.set({ busy: false, license: { text: 'Hardware-Prüfung fehlgeschlagen.', error: `${hwid.error.code} · ${hwid.error.message}` } });
+      return;
+    }
+
+    this.set({ license: { text: 'Schlüssel wird geprüft…', error: '' } });
+    let r;
+    try {
+      r = await withTimeout(this.service.redeem(key, hwid.value.hash));
+    } catch {
+      if (!this.alive(t)) return;
+      this.showError(E_TIMEOUT, null, () => this.toLicense());
+      return;
+    }
+    if (!this.alive(t)) return;
+    if (!r.ok) {
+      if (INLINE_LICENSE_ERRORS.includes(r.error.code)) {
+        this.set({ busy: false, license: { text: 'Prüfung abgeschlossen.', error: `${r.error.code} · ${r.error.message}` } });
+      } else {
+        this.showError(r.error, null, () => this.toLicense());
+      }
+      return;
+    }
+    this.set({ busy: false, ready: { text: '', expiresInDays: r.value.expiresInDays } });
+    void this.runPreflight();
+  }
+
+  retryPreflight(): void {
+    if (this.state.screen !== 'preflight' || this.state.busy) return;
+    void this.runPreflight();
+  }
+
+  private async runPreflight(): Promise<void> {
+    const t = this.cancel();
+    const checks = pendingChecks();
+    this.set({ busy: true, screen: 'preflight', preflight: { text: 'Dein System wird geprüft…', checks, failed: false } });
+    const r = await this.service.preflight((c: PreflightCheck) => {
+      if (!this.alive(t)) return;
+      const next = this.state.preflight.checks.map(x => (x.id === c.id ? c : x));
+      const text = c.status === 'running' ? `Prüfe ${c.label}…` : this.state.preflight.text;
+      this.set({ preflight: { ...this.state.preflight, checks: next, text } });
+    });
+    if (!this.alive(t)) return;
+    if (!r.ok) {
+      this.set({
+        busy: false,
+        preflight: { ...this.state.preflight, failed: true, text: `${r.error.code} · ${r.error.message}` },
+      });
+      return;
+    }
+    this.set({ busy: false, preflight: { ...this.state.preflight, text: 'Alle sechs Prüfungen bestanden.' } });
+    setTimeout(() => {
+      if (this.alive(t)) void this.runDownload();
+    }, 450);
+  }
+
+  private async runDownload(): Promise<void> {
+    const t = this.cancel();
+    const abort = new AbortController();
+    this.abort = abort;
+    this.set({ busy: true, screen: 'download', download: { ...emptyDownload(), text: 'Verbindung wird aufgebaut…' } });
+    let r;
+    try {
+      r = await this.service.download(p => {
+        if (!this.alive(t)) return;
+        const text =
+          p.checksum === 'verifying' ? 'Prüfsumme wird verifiziert…'
+          : p.checksum === 'valid' ? 'Download vollständig und geprüft.'
+          : p.checksum === 'invalid' ? 'Prüfsumme stimmt nicht überein.'
+          : 'Dateien werden heruntergeladen…';
+        this.set({ download: { ...p, text } });
+      }, abort.signal);
+    } catch {
+      return;
+    }
+    if (!this.alive(t)) return;
+    if (!r.ok) {
+      this.showError(r.error, () => void this.runDownload(), () => void this.runPreflight());
+      return;
+    }
+    setTimeout(() => {
+      if (!this.alive(t)) return;
+      this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: 'Installation geprüft und bereit.' } });
+    }, 500);
+  }
+
+  async launch(): Promise<void> {
+    if (this.state.screen !== 'ready' || this.state.busy) return;
+    const t = this.cancel();
+    this.set({ busy: true, ready: { ...this.state.ready, text: 'Wird gestartet…' } });
+    let r;
+    try {
+      r = await withTimeout(this.service.launch());
+    } catch {
+      if (!this.alive(t)) return;
+      this.set({ busy: false, ready: { ...this.state.ready, text: `${E_TIMEOUT.code} · ${E_TIMEOUT.message}` } });
+      return;
+    }
+    if (!this.alive(t)) return;
+    this.set({
+      busy: false,
+      ready: { ...this.state.ready, text: r.ok ? 'Gestartet.' : `${r.error.code} · ${r.error.message}` },
+    });
+  }
+
+  errorRetry(): void {
+    if (this.state.screen === 'error') this.onErrorRetry?.();
+  }
+
+  errorBack(): void {
+    if (this.state.screen === 'error') this.onErrorBack?.();
+  }
+
+  /**
+   * Central retry gate: the retry button is only offered for codes in RETRYABLE_ERRORS.
+   * All callers pass their retry action; this method decides whether to expose it.
+   */
+  private showError(e: ServiceError, retry: (() => void) | null, back: (() => void) | null): void {
+    const canRetry = !!retry && RETRYABLE_ERRORS.includes(e.code);
+    this.onErrorRetry = canRetry ? retry : null;
+    this.onErrorBack = back;
+    this.set({
+      busy: false,
+      screen: 'error',
+      error: { code: e.code, message: e.message, canRetry, canGoBack: !!back },
+    });
+  }
+
+  private toLicense(): void {
+    this.cancel();
+    this.set({ busy: false, screen: 'license', license: { text: 'Gib deinen Lizenzschlüssel ein.', error: '' } });
+  }
+
+  private toLogin(): void {
+    this.cancel();
+    this.set({ busy: false, screen: 'login', login: { text: 'Noch nicht angemeldet.' } });
+  }
+
+  // ── Dev only ───────────────────────────────────────────────────────────────
+
+  setScenario(scenario: ScenarioName): void {
+    this.state = { ...this.state, dev: { ...this.state.dev, scenario } };
+    void this.start();
+  }
+
+  /** Puts a representative, static state on screen so every screen is one click away. */
+  jumpTo(screen: ScreenName): void {
+    if (!this.samples) return;
+    this.cancel();
+    const base = initialState(this.state.dev.enabled, this.state.dev.scenario);
+    if (screen === 'error') {
+      this.onErrorRetry = () => void this.runDownload();
+      this.onErrorBack = () => void this.runPreflight();
+    }
+    this.state = { ...base, ...structuredClone(this.samples[screen]), screen };
+    this.set({});
+  }
+}

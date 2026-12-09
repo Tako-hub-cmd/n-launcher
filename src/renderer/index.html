@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; media-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
+  <title>N Launcher</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="bundle.js" defer></script>
+</head>
+<body>
+  <div class="frame">
+    <canvas id="stars" class="stars" aria-hidden="true"></canvas>
+    <div class="nebula" aria-hidden="true"></div>
+
+    <header class="titlebar">
+      <span class="logo logo-small" aria-hidden="true">N</span>
+      <span class="titlebar-name">N Launcher</span>
+      <div class="titlebar-controls">
+        <button class="ctrl" id="btn-minimize" aria-label="Minimieren">
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+        <button class="ctrl ctrl-close" id="btn-close" aria-label="Schließen">
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="screens">
+
+      <!-- Splash -->
+      <section class="screen" id="screen-splash" aria-label="Start">
+        <div class="top"></div>
+        <div class="mid">
+          <span class="logo logo-hero" aria-hidden="true">N</span>
+          <span class="wordmark">N Launcher</span>
+        </div>
+        <div class="bottom">
+          <div class="bar"><div class="bar-fill bar-fill-neutral" id="splash-bar"></div></div>
+          <p class="status" id="splash-text" role="status"></p>
+        </div>
+      </section>
+
+      <!-- Login -->
+      <section class="screen" id="screen-login" aria-label="Anmeldung">
+        <div class="top">
+          <p class="eyebrow">Schritt 1 von 4</p>
+          <p class="status" id="login-text" role="status"></p>
+        </div>
+        <div class="mid">
+          <h1>Anmelden</h1>
+          <p class="lead">Melde dich mit deinem Discord-Konto an.</p>
+          <p class="note">Zugang hat nur, wer unserem Discord-Server beigetreten ist. Tritt zuerst bei und melde dich dann hier an.</p>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-accent" id="btn-login">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.2a18.3 18.3 0 0 0-5.5 0L8.7 3a19.7 19.7 0 0 0-4.9 1.4C.6 9.1-.3 13.6.1 18a19.9 19.9 0 0 0 6 3l1.3-2a13 13 0 0 1-1.9-.9l.4-.3c3.9 1.8 8.2 1.8 12 0l.4.3-1.9.9 1.3 2a19.8 19.8 0 0 0 6-3c.5-5.2-.8-9.6-3.5-13.6ZM8 15.3c-1.2 0-2.1-1.1-2.1-2.4S6.8 10.5 8 10.5s2.2 1.1 2.1 2.4c0 1.3-.9 2.4-2.1 2.4Zm8 0c-1.2 0-2.1-1.1-2.1-2.4s.9-2.4 2.1-2.4 2.2 1.1 2.1 2.4c0 1.3-.9 2.4-2.1 2.4Z"/></svg>
+            <span id="btn-login-label">Mit Discord anmelden</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Guild -->
+      <section class="screen" id="screen-guild" aria-label="Server-Mitgliedschaft">
+        <div class="top">
+          <p class="eyebrow">Schritt 2 von 4</p>
+          <p class="status" id="guild-text" role="status"></p>
+        </div>
+        <div class="mid">
+          <h1>Discord-Server</h1>
+          <p class="lead">Du musst unserem Discord-Server beitreten, um den Launcher nutzen zu können.</p>
+          <p class="guild-polls" id="guild-polls"></p>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-accent" id="btn-join-guild">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.2a18.3 18.3 0 0 0-5.5 0L8.7 3a19.7 19.7 0 0 0-4.9 1.4C.6 9.1-.3 13.6.1 18a19.9 19.9 0 0 0 6 3l1.3-2a13 13 0 0 1-1.9-.9l.4-.3c3.9 1.8 8.2 1.8 12 0l.4.3-1.9.9 1.3 2a19.8 19.8 0 0 0 6-3c.5-5.2-.8-9.6-3.5-13.6ZM8 15.3c-1.2 0-2.1-1.1-2.1-2.4S6.8 10.5 8 10.5s2.2 1.1 2.1 2.4c0 1.3-.9 2.4-2.1 2.4Zm8 0c-1.2 0-2.1-1.1-2.1-2.4s.9-2.4 2.1-2.4 2.2 1.1 2.1 2.4c0 1.3-.9 2.4-2.1 2.4Z"/></svg>
+            Server beitreten
+          </button>
+        </div>
+      </section>
+
+      <!-- License -->
+      <section class="screen" id="screen-license" aria-label="Lizenz">
+        <div class="top">
+          <p class="eyebrow">Schritt 3 von 4</p>
+          <p class="status" id="license-text" role="status"></p>
+        </div>
+        <div class="mid">
+          <h1>Lizenz einlösen</h1>
+          <label class="field">
+            <span class="sr-only">Lizenzschlüssel</span>
+            <input id="license-input" class="key-input" type="text" inputmode="latin" maxlength="14"
+                   placeholder="XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="error-line" id="license-error" role="alert"></p>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-accent" id="btn-redeem"><span id="btn-redeem-label">Einlösen</span></button>
+        </div>
+      </section>
+
+      <!-- Preflight -->
+      <section class="screen" id="screen-preflight" aria-label="Vorprüfung">
+        <div class="top">
+          <p class="eyebrow">Schritt 4 von 4</p>
+          <p class="status" id="preflight-text" role="status"></p>
+        </div>
+        <div class="mid">
+          <h1>Vorprüfung</h1>
+          <ul class="checks" id="checks"></ul>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-ghost" id="btn-preflight-retry" hidden>Wiederholen</button>
+        </div>
+      </section>
+
+      <!-- Download -->
+      <section class="screen" id="screen-download" aria-label="Download">
+        <div class="top">
+          <p class="status" id="download-text" role="status"></p>
+        </div>
+        <div class="mid">
+          <h1>Download</h1>
+          <p class="big-number" id="download-pct">0 %</p>
+          <div class="bar bar-wide"><div class="bar-fill" id="download-bar"></div></div>
+          <dl class="facts">
+            <div><dt>Größe</dt><dd id="download-size">—</dd></div>
+            <div><dt>Geschwindigkeit</dt><dd id="download-speed">—</dd></div>
+            <div><dt>Prüfsumme</dt><dd id="download-checksum">Ausstehend</dd></div>
+          </dl>
+        </div>
+        <div class="bottom"></div>
+      </section>
+
+      <!-- Ready -->
+      <section class="screen" id="screen-ready" aria-label="Bereit">
+        <div class="top">
+          <p class="status" id="ready-text" role="status"></p>
+        </div>
+        <div class="mid">
+          <span class="logo logo-hero logo-neutral" aria-hidden="true">N</span>
+          <h1>Bereit</h1>
+          <p class="lead" id="ready-expiry"></p>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-accent btn-large" id="btn-launch"><span id="btn-launch-label">Starten</span></button>
+        </div>
+      </section>
+
+      <!-- Error -->
+      <section class="screen" id="screen-error" aria-label="Fehler">
+        <div class="top">
+          <p class="status">Der Vorgang wurde angehalten.</p>
+        </div>
+        <div class="mid">
+          <p class="error-code" id="error-code"></p>
+          <p class="error-message" id="error-message" role="alert"></p>
+        </div>
+        <div class="bottom bottom-row">
+          <button class="btn btn-light" id="btn-error-retry">Wiederholen</button>
+          <button class="btn btn-ghost" id="btn-error-back">Zurück</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Developer menu (only rendered when the main process reports dev mode) -->
+    <button class="dev-toggle" id="dev-toggle" hidden aria-label="Entwicklermenü">DEV</button>
+    <div class="dev-backdrop" id="dev-backdrop" hidden>
+      <div class="dev-panel" role="dialog" aria-label="Entwicklermenü">
+        <div class="dev-head">
+          <span>Entwicklermenü</span>
+          <span class="dev-hint">Strg+Umschalt+D</span>
+        </div>
+        <p class="dev-label">Szenario (startet den Ablauf neu)</p>
+        <div class="dev-grid" id="dev-scenarios"></div>
+        <p class="dev-label">Direkt zu Bildschirm</p>
+        <div class="dev-grid dev-grid-screens" id="dev-screens"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
