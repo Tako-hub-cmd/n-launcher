@@ -140,6 +140,15 @@ export function specialChannels(guild = {}) {
   ].filter(([id]) => id));
 }
 
+// The special channels members must see. Community updates and safety alerts are messages for
+// the moderators (Discord suggests a mod-only channel), so those may be, and stay, hidden.
+const MOD_ONLY = ['public_updates_channel_id', 'safety_alerts_channel_id'];
+export function visibleSpecialChannels(guild = {}) {
+  const hide = new Set(MOD_ONLY.map((k) => guild[k]).filter(Boolean));
+  return new Map([...specialChannels(guild)].filter(([id]) => !hide.has(id)
+    || [guild.rules_channel_id, guild.system_channel_id, guild.afk_channel_id].includes(id)));
+}
+
 // All non-empty values of a [vars] entry in worker/wrangler.toml (staging and prod).
 export function wranglerValues(text, name) {
   const re = new RegExp(`^\\s*${name}\\s*=\\s*"([^"]*)"`, 'gm');
@@ -194,7 +203,7 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   const notes = [];
   const ambiguous = new Map();
   const hold = new Map();
-  const special = new Set([...specialChannels(guild).keys(), ...noHide]);
+  const special = new Set([...visibleSpecialChannels(guild).keys(), ...noHide]);
   const byId = new Map(channels.map((c) => [c.id, c]));
   const hiddenFromEveryone = (c) => [c, byId.get(c.parent_id)].filter(Boolean).some((x) => (x.permission_overwrites ?? [])
     .some((o) => o.id === guild.id && Number(o.type ?? 0) === 0 && (BigInt(o.deny ?? 0) & P.VIEW_CHANNEL) !== 0n));

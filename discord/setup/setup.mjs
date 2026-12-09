@@ -27,7 +27,7 @@ import { POSTS as DESIGN_POSTS, TEMPLATES, resolveText } from '../design/embeds.
 import {
   STRUCTURE, ROLES, STRUCTURE_CHANNELS, TYPE_LABEL, permNames, accessSummary, overwritesFor, categoryAccess,
   sameOverwrites, matchStructure, planOld, channelBackup, colorInt, matchRole, postNeeds, footerText,
-  renderMessage, findByFooter, formatSize, targetType, mergeOverwrites, specialChannels, wranglerValues, P as CH_PERM,
+  renderMessage, findByFooter, formatSize, targetType, mergeOverwrites, visibleSpecialChannels, wranglerValues, P as CH_PERM,
 } from './redesign.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -673,7 +673,8 @@ async function buildRedesignSteps(c) {
     if (r && above(r)) warnings.push(`Rolle „${r.name}" steht auf oder über der höchsten Bot-Rolle: wird nicht geändert, nicht umsortiert und bekommt kein Icon. Bot-Rolle in den Servereinstellungen darüber ziehen.`);
   }
   // Discord's own channels must stay visible: system messages, rules, updates.
-  for (const [id, what] of specialChannels(guild)) {
+  // (Community updates and safety alerts are for moderators and may be hidden.)
+  for (const [id, what] of visibleSpecialChannels(guild)) {
     const ch = byId.get(id);
     if (!ch || ch.type === 4) continue;
     const target = STRUCTURE_CHANNELS.find((x) => match.byKey[x.key]?.id === id);

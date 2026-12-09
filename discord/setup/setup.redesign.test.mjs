@@ -564,8 +564,9 @@ test('Discord channels stay visible and undeleted: system, community updates, AF
   const run = await harness(fake, tmp());
   const out = await run('--redesign', '--apply', '--delete-old');
   assert.match(out, /Warnung: #system ist der Systemnachrichten-Kanal und ist für @everyone unsichtbar/);
-  assert.equal(s.channels.find((c) => c.id === '802').name, 'log', 'community updates channel not adopted as the hidden #log');
-  assert.notEqual(byName(s, '📋・log')[0].id, '802');
+  // Community updates are for moderators: that channel may become the hidden #log (and stays).
+  assert.equal(s.channels.find((c) => c.id === '802').name, '📋・log', 'community updates channel adopted as the hidden #log');
+  assert.doesNotMatch(out, /Community-Updates-Kanal und (würde|ist) für @everyone unsichtbar/);
   assert.deepEqual(alive(s, ['801', '802', '803', '804', '805', '806']), ['801', '802', '803', '804', '805']);
   assert.match(out, /bleibt: #afk .*\(AFK-Kanal, von Discord benötigt\)/);
   assert.match(out, /bleibt: #start-hier-alt .*\(Standardkanal im Onboarding\)/);
@@ -647,6 +648,15 @@ test('the /ticket/ pattern never adopts a channel hidden from @everyone; exact n
   assert.equal(matchStructure([{ id: RELEASE_CHANNEL_ID, name: 'releases', type: 5 }], { guild: g, news: true, community: true }).byKey.changelog.id, RELEASE_CHANNEL_ID, 'a visible release channel still is');
   const team = matchStructure([{ id: '7', name: 'team', type: 0, permission_overwrites: hide }], { guild: g });
   assert.equal(team.byKey.team.id, '7', 'hidden into hidden is fine');
+  // Safety alerts and community updates are moderator channels: the tool's own hidden #log keeps
+  // its journal match when Discord points there, and no old channel is adopted as a second #log.
+  const modOnly = { id: 'G', safety_alerts_channel_id: '20', public_updates_channel_id: '20' };
+  const log = matchStructure([{ id: '20', name: '📋・log', type: 0, permission_overwrites: hide }, { id: '21', name: 'mod-log', type: 0, permission_overwrites: hide }],
+    { guild: modOnly, journal: { channels: { log: { id: '20' } } } });
+  assert.equal(log.byKey.log.id, '20');
+  // The system channel still never moves into a hidden channel.
+  const sys = matchStructure([{ id: '30', name: 'log', type: 0 }], { guild: { id: 'G', system_channel_id: '30' } });
+  assert.equal(sys.byKey.log, null);
   const m = matchStructure([{ id: '1', name: 'ticket-logs', type: 0, permission_overwrites: hide }, { id: '2', name: 'support-tickets', type: 0 }], { guild: g });
   assert.equal(m.byKey.tickets.id, '2', 'the visible candidate is taken');
   assert.ok(m.hold.has('1'));
