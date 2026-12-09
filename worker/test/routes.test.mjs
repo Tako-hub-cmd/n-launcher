@@ -128,3 +128,33 @@ test('validate reports licence; non-member stays E_GUILD_MISSING', async () => {
     assert.equal((await r.json()).error.code, 'E_GUILD_MISSING');
   } finally { n.discord.restore(); }
 });
+
+test('redeem rate limit is a true 600 s window: slowly spaced failures never lock out', async () => {
+  const t = await setup();
+  try {
+    let at = 0;
+    for (const target of [0, 300, 599, 601, 900, 1200]) {
+      t.env.KV.__advance(target - at); at = target;
+      const j = await (await t.redeem('AAAA-AAAA-AAAA')).json();
+      assert.equal(j.error.code, 'E_LICENCE_INVALID', `t=${target}`);
+    }
+  } finally { t.discord.restore(); }
+});
+
+test('blocked account hammered: exactly one E_RATE_LIMIT audit row per window', async () => {
+  const t = await setup();
+  try {
+    for (const k of BAD) await t.redeem(k);
+    for (let i = 0; i < 12; i++) {
+      assert.equal((await (await t.redeem('FFFF-FFFF-FFFF')).json()).error.code, 'E_RATE_LIMIT');
+    }
+    const count = async () => (await t.env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'licence_redeem_failed' AND meta LIKE '%E_RATE_LIMIT%'").first()).n;
+    assert.equal(await count(), 1);
+    t.env.KV.__advance(601);
+    for (const k of BAD) await t.redeem(k);
+    await t.redeem('FFFF-FFFF-FFFF');
+    await t.redeem('FFFF-FFFF-FFFF');
+    assert.equal(await count(), 2);
+  } finally { t.discord.restore(); }
+});

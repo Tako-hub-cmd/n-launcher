@@ -28,8 +28,9 @@ function keyHintOf(raw: string): string | null {
 // Authorization: Bearer <sessionToken>, X-HWID: <sha256 hex>, body { key }
 //
 // At most 5 failed attempts per account in 600 s -> E_RATE_LIMIT (checked before redeemKey, so even
-// a valid key is refused). Only failures count; each one renews the 600 s TTL, refused attempts do not.
-// Every failed attempt is audited with key_hint only; redeemKey audits the successes.
+// a valid key is refused). Only failures count; a failure's KV slot lives exactly 600 s (no renewal).
+// Every failed attempt is audited with key_hint only; redeemKey audits the successes. Blocked attempts
+// are audited once per window.
 export async function handleRedeem(request: Request, env: Env): Promise<Response> {
   const token = extractBearer(request);
   if (!token) return apiError('E_AUTH_CODE', 'Authorization: Bearer <token> required');
@@ -55,19 +56,32 @@ export async function handleRedeem(request: Request, env: Env): Promise<Response
   } catch { /* handled as an invalid key below */ }
 
   const discordId = session.discord_id;
-  const rlKey = `rl:redeem:${discordId}`;
-  const failures = parseInt(await env.KV.get(rlKey) ?? '0', 10);
+  // Sliding log of failures: one KV slot per failure, each expiring 600 s after ITS OWN failure
+  // (TTL is never renewed), so "5 failures in the last 600 s" holds exactly and needs no clock.
+  const slotKey = (i: number) => `rl:redeem:${discordId}:${i}`;
+  const blockedKey = `rl:redeem:${discordId}:blocked`;
+  const slots = await Promise.all(
+    Array.from({ length: REDEEM_MAX_FAILURES }, (_, i) => env.KV.get(slotKey(i))),
+  );
+  const freeSlot = slots.findIndex(v => v === null);
 
-  const fail = async (code: ApiErrorCode, count: boolean): Promise<Response> => {
-    if (count) await env.KV.put(rlKey, String(failures + 1), { expirationTtl: REDEEM_WINDOW_S });
+  const fail = async (code: ApiErrorCode): Promise<Response> => {
+    if (freeSlot !== -1) await env.KV.put(slotKey(freeSlot), '1', { expirationTtl: REDEEM_WINDOW_S });
     await appendAudit(env, discordId, 'licence_redeem_failed', request, { code, key_hint: keyHintOf(rawKey) });
     return apiError(code);
   };
 
-  if (failures >= REDEEM_MAX_FAILURES) return fail('E_RATE_LIMIT', false);
+  if (freeSlot === -1) {
+    // Blocked: no key check. Audit only the first blocked attempt per window, not every request.
+    if (await env.KV.get(blockedKey) === null) {
+      await env.KV.put(blockedKey, '1', { expirationTtl: REDEEM_WINDOW_S });
+      await appendAudit(env, discordId, 'licence_redeem_failed', request, { code: 'E_RATE_LIMIT', key_hint: keyHintOf(rawKey) });
+    }
+    return apiError('E_RATE_LIMIT');
+  }
 
   const result = await redeemKey(env, { discordId, rawKey, hwid, now: Math.floor(Date.now() / 1000) });
-  if (!result.ok) return fail(result.code as ApiErrorCode, true);
+  if (!result.ok) return fail(result.code as ApiErrorCode);
 
   return Response.json({ ok: true, tier: result.tier, expiresAt: result.expiresAt });
 }
