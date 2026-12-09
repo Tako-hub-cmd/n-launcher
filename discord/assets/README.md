@@ -23,7 +23,7 @@ Jedes Emoji hat genau eine Bedeutung und wird nur dafür benutzt.
 | Emoji | Bedeutung | Wo |
 |---|---|---|
 | `nx_ok` | Vorgang erfolgreich | Bot-Antwort bei Erfolg |
-| `nx_fail` | Fehler, Vorgang abgebrochen | Bot-Antwort bei Fehler, Einträge in #fehlercodes. Nie dekorativ |
+| `nx_fail` | Fehler, Vorgang abgebrochen | Bot-Antwort bei Fehler, Kopf von #fehlercodes. Nie dekorativ |
 | `nx_warn` | Warnung, Eingriff nötig | Bot-Antwort bei `E_FW_MISMATCH` und vergleichbaren Zuständen |
 | `nx_info` | Hinweis ohne Handlungsbedarf | Randnotizen in #faq, Ankündigungen |
 | `nx_key` | Lizenzschlüssel (Eingabe, Einlösung) | Einlöse-Anleitung, Bot-Antwort auf `/redeem` |
@@ -60,6 +60,21 @@ Discord erlaubt in Kanal- und Kategorienamen **nur Unicode-Emojis, keine Server-
 - Kanalthema beginnt mit dem Emoji, z. B. `:nx_faq: Häufige Fragen zu Lizenz, Gerät und Loader`.
 - Die angeheftete Kopfnachricht jedes Kanals beginnt mit dem Emoji als Überschrift.
 - Die Kanalnamen selbst bleiben schlicht (`faq`, `regeln`, `fehlercodes`); das hält die Kanalliste ruhig.
+
+## Auf den Server bringen
+
+`discord/setup/setup.mjs` lädt alles über die Bot-API hoch. Ohne `--apply` zeigt es nur den Plan.
+
+```powershell
+$env:DISCORD_BOT_TOKEN = '<bot token>'
+node discord/setup/setup.mjs
+node discord/setup/setup.mjs --apply
+node discord/setup/setup.mjs --apply --post-fehlercodes
+```
+
+Der Bot braucht „Server verwalten", „Ausdrücke erstellen/verwalten", „Rollen verwalten" und „Kanäle verwalten",
+und seine Rolle muss über Team und Tester stehen. Was die Boost-Stufe nicht hergibt (Banner, Rollen-Icons),
+wird übersprungen und im Plan begründet. Bereits vorhandene Emojis und Sticker gleichen Namens bleiben unangetastet.
 
 ## Dateien und Grenzen
 
