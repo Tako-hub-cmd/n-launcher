@@ -1,7 +1,9 @@
 -- Run once per environment (staging is the top-level config, prod is [env.prod]):
 --   wrangler d1 execute n-launcher-staging --remote --file schema.sql
 --   wrangler d1 execute n-launcher-prod    --remote --file schema.sql --env prod
--- Applied to both databases on 2026-12-09. Every statement is IF NOT EXISTS, re-running is safe.
+-- Applied to both databases on 2026-12-09 (users, sessions, invites, audit_log). The licence and ticket
+-- tables at the end are new and get applied at rollout (task 9). Every statement is IF NOT EXISTS,
+-- re-running is safe.
 --
 -- D1: PRAGMA foreign_keys applies to the migration connection only.
 -- Runtime Workers must set it explicitly per connection when doing cascading deletes.
@@ -51,3 +53,48 @@ CREATE INDEX IF NOT EXISTS idx_sessions_discord_id ON sessions(discord_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at  ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_audit_log_discord_id ON audit_log(discord_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at);
+
+-- Licences and tickets (design 2026-12-09).
+CREATE TABLE IF NOT EXISTS licence_keys (
+  key_hash    TEXT    PRIMARY KEY,                            -- SHA-256 hex of the normalised key
+  key_hint    TEXT    NOT NULL,                               -- last 4 characters
+  tier        TEXT    NOT NULL,                               -- 1d | 3d | 1w | 1m | lifetime
+  created_by  TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  redeemed_by TEXT,
+  redeemed_at INTEGER,
+  revoked_at  INTEGER,
+  revoked_by  TEXT,
+  note        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS licences (
+  discord_id   TEXT    PRIMARY KEY,
+  tier         TEXT    NOT NULL,
+  expires_at   INTEGER,                                       -- Unix s; NULL = lifetime
+  hwid         TEXT,                                          -- SHA-256 hex, bound at first redeem
+  hwid_changes INTEGER NOT NULL DEFAULT 0,
+  revoked_at   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id  TEXT    UNIQUE,                                  -- NULL while the thread is being created
+  discord_id TEXT    NOT NULL,
+  kind       TEXT    NOT NULL,                                -- lizenz | support
+  source     TEXT    NOT NULL,                                -- launcher | discord
+  created_at INTEGER NOT NULL,
+  closed_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS hwid_resets (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  discord_id TEXT    NOT NULL,
+  reset_by   TEXT    NOT NULL,
+  forced     INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+-- At most one open ticket per user and kind.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_open ON tickets(discord_id, kind) WHERE closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_hwid_resets_user ON hwid_resets(discord_id, created_at);
