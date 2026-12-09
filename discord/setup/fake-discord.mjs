@@ -30,6 +30,7 @@ export function fakeDiscord({ guild = {}, roles, channels = [], botPermissions =
     pins: {},
     threads: [],      // active threads: { id, parent_id }
     archived: {},     // channel id -> archived public threads
+    archivedPrivate: {}, // channel id -> archived private threads (closed tickets)
     onboarding: { default_channel_ids: [], prompts: [] },
     automod: [],
     bodies: [],       // [method, path, body] of every JSON or multipart write
@@ -66,6 +67,7 @@ export function fakeDiscord({ guild = {}, roles, channels = [], botPermissions =
     if (path === `${g}/onboarding`) return json(s.onboarding);
     if (path === `${g}/auto-moderation/rules`) return json(s.automod);
     if ((m = path.match(/^\/channels\/(\d+)\/threads\/archived\/public$/))) return json({ threads: s.archived[m[1]] ?? [], has_more: false });
+    if ((m = path.match(/^\/channels\/(\d+)\/threads\/archived\/private$/))) return json({ threads: s.archivedPrivate[m[1]] ?? [], has_more: false });
 
     if (path === g && method === 'GET') return json(s.guild);
     if (path === g && method === 'PATCH') { for (const k of Object.keys(body)) s.guild[k] = body[k] ? `set:${body[k].length}` : null; return json(s.guild); }

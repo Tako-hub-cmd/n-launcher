@@ -566,32 +566,62 @@ async function buildRedesignSteps(c) {
   const matchEnv = { ...env, TICKET_CHANNEL_ID: env.TICKET_CHANNEL_ID || wranglerTickets[0] };
 
   // Reads for the delete plan: active threads, and channels onboarding and AutoMod point at.
-  let threads = new Map();
+  // Onboarding and AutoMod fail closed: if either cannot be read, nothing is deleted.
+  let active = new Map();
   try {
-    const active = await api('GET', `/guilds/${guild.id}/threads/active`);
-    for (const t of active.threads ?? []) threads.set(t.parent_id, (threads.get(t.parent_id) ?? 0) + 1);
+    const list = await api('GET', `/guilds/${guild.id}/threads/active`);
+    for (const t of list.threads ?? []) active.set(t.parent_id, (active.get(t.parent_id) ?? 0) + 1);
   } catch (err) {
-    threads = null;
-    warnings.push(`Aktive Threads nicht lesbar (${err.message.slice(0, 80)}): Text-, Ankündigungs- und Forenkanäle werden nur mit --force-delete gelöscht.`);
+    active = null;
+    warnings.push(`Aktive Threads nicht lesbar (${err.message.slice(0, 80)}): Text-, Ankündigungs- und Forenkanäle werden nicht gelöscht.`);
   }
   const protect = new Map(ticketIds.map((id) => [id, 'TICKET_CHANNEL_ID des Workers (Ticket-Knopf und Ticket-Threads)']));
   const protectOnce = (id, why) => { if (id && !protect.has(id)) protect.set(id, why); };
+  const readFailures = [];
+  const onboardingIds = [];
   try {
     const ob = await api('GET', `/guilds/${guild.id}/onboarding`);
-    for (const id of ob.default_channel_ids ?? []) protectOnce(id, 'Standardkanal im Onboarding');
-    for (const p of ob.prompts ?? []) for (const o of p.options ?? []) for (const id of o.channel_ids ?? []) protectOnce(id, `im Onboarding verwendet („${p.title}")`);
+    for (const id of ob.default_channel_ids ?? []) { protectOnce(id, 'Standardkanal im Onboarding'); onboardingIds.push(id); }
+    for (const p of ob.prompts ?? []) {
+      for (const o of p.options ?? []) for (const id of o.channel_ids ?? []) { protectOnce(id, `im Onboarding verwendet („${p.title}")`); onboardingIds.push(id); }
+    }
   } catch (err) {
-    warnings.push(`Onboarding nicht lesbar (${err.message.slice(0, 80)}): Kanäle daraus sind nicht geschützt; vor --delete-old in den Servereinstellungen prüfen.`);
+    readFailures.push(`Onboarding nicht lesbar (${err.message.slice(0, 80)}); Abhilfe: dem Bot „Server verwalten" geben`);
   }
   try {
     const rules = await api('GET', `/guilds/${guild.id}/auto-moderation/rules`);
     for (const r of rules) for (const a of r.actions ?? []) protectOnce(a.metadata?.channel_id, `AutoMod-Meldekanal der Regel „${r.name}"`);
   } catch (err) {
-    warnings.push(`AutoMod-Regeln nicht lesbar (${err.message.slice(0, 80)}): ein Meldekanal ist nicht geschützt; vor --delete-old prüfen.`);
+    readFailures.push(`AutoMod-Regeln nicht lesbar (${err.message.slice(0, 80)}); Abhilfe: dem Bot „Server verwalten" geben`);
   }
+  for (const f of readFailures) warnings.push(`${f}. Bis dahin löscht --delete-old nichts.`);
 
-  const match = matchStructure(channels, { journal, env: matchEnv, guild, community, news });
-  const old = planOld(channels, match, { guild, keep: args.keep, force: args.force, protect, threads });
+  const match = matchStructure(channels, { journal, env: matchEnv, guild, community, news, noHide: onboardingIds });
+
+  // Threads of every channel that could go: active, archived public and (text channels, needs
+  // „Threads verwalten") archived private, e.g. closed ticket threads. Unreadable = protected.
+  const THREAD_TYPES = [0, 5, 15, 16];
+  const threadInfo = new Map();
+  const threadErrors = new Map();
+  for (const ch of channels.filter((x) => !match.used.has(x.id) && THREAD_TYPES.includes(x.type))) {
+    const t = { active: active?.get(ch.id) ?? 0, pub: 0, priv: 0, more: false };
+    threadInfo.set(ch.id, t);
+    try {
+      const pub = await api('GET', `/channels/${ch.id}/threads/archived/public?limit=100`);
+      t.pub = pub.threads?.length ?? 0;
+      t.more ||= !!pub.has_more;
+      if (ch.type === 0) {
+        if (!has(PERM.MANAGE_THREADS)) throw new Error('Bot fehlt „Threads verwalten" für archivierte private Threads');
+        const priv = await api('GET', `/channels/${ch.id}/threads/archived/private?limit=100`);
+        t.priv = priv.threads?.length ?? 0;
+        t.more ||= !!priv.has_more;
+      }
+    } catch (err) {
+      threadErrors.set(ch.id, `archivierte Threads nicht lesbar (${err.message.slice(0, 80)})`);
+    }
+  }
+  const threads = active === null ? null : new Map([...threadInfo].map(([id, t]) => [id, t.active + t.pub + t.priv]));
+  const old = planOld(channels, match, { guild, keep: args.keep, force: args.force, protect, threads, threadErrors });
   const ids = {
     channels: Object.fromEntries(STRUCTURE_CHANNELS.map((ch) => [ch.key, match.byKey[ch.key]?.id ?? null])),
     cats: Object.fromEntries(STRUCTURE.map((cat) => [cat.name, match.cats[cat.name]?.id ?? null])),
@@ -903,21 +933,27 @@ async function buildRedesignSteps(c) {
   // 6. Old channels and categories, LAST: only after roles and every structure channel stand
   // (journal), so a failed run never leaves a server with neither the old nor the new channels.
   const VIEW_TEXT = [0, 2, 5, 13];
+  function threadText(ch) {
+    const t = threadInfo.get(ch.id);
+    if (threadErrors.has(ch.id)) return ', Threads nicht vollständig lesbar';
+    if (!t) return '';
+    const parts = [[t.active, 'aktiv'], [t.pub, 'archiviert öffentlich'], [t.priv, 'archiviert privat']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`);
+    return parts.length ? `, Threads: ${parts.join(', ')}${t.more ? ' (mindestens)' : ''}` : '';
+  }
   async function contentOf(ch) {
-    const active = threads?.get(ch.id) ?? 0;
-    const withThreads = (s) => (active ? `${s}, ${active} aktive(r) Thread(s)` : s);
+    if ([15, 16].includes(ch.type)) {
+      const t = threadInfo.get(ch.id);
+      if (!t || threadErrors.has(ch.id)) return 'Inhalt nicht gezählt';
+      const n = t.active + t.pub;
+      return `${t.more ? `mindestens ${n}` : n} Beiträge (${t.active} aktiv)`;
+    }
     try {
       if (VIEW_TEXT.includes(ch.type)) {
         const msgs = await api('GET', `/channels/${ch.id}/messages?limit=100`);
-        return withThreads(`${msgs.length >= 100 ? 'mindestens 100' : msgs.length} Nachrichten`);
-      }
-      if ([15, 16].includes(ch.type)) {
-        const arch = await api('GET', `/channels/${ch.id}/threads/archived/public?limit=100`);
-        const n = active + (arch.threads?.length ?? 0);
-        return `${arch.has_more ? `mindestens ${n}` : n} Beiträge (${active} aktiv)`;
+        return `${msgs.length >= 100 ? 'mindestens 100' : msgs.length} Nachrichten${threadText(ch)}`;
       }
     } catch { /* below */ }
-    return withThreads('Inhalt nicht gezählt');
+    return `Inhalt nicht gezählt${threadText(ch)}`;
   }
   const content = new Map();
   for (const ch of [...old.remove, ...old.stay.map((s) => s.ch)].filter((x) => x.type !== 4)) content.set(ch.id, await contentOf(ch));
@@ -949,13 +985,17 @@ async function buildRedesignSteps(c) {
   } else if (old.remove.length) {
     const before = notReady();
     step('delete', 'Voraussetzung: alle Rollen, Kategorien und Kanäle des neuen Aufbaus stehen', async () => {
+      if (readFailures.length) {
+        throw new Error(`Löschen verweigert, nichts gelöscht. ${readFailures.join('; ')}. Danach denselben Befehl erneut ausführen.`);
+      }
       const missing = notReady();
       if (missing.length) {
         throw new Error(`Löschen verweigert, nichts gelöscht. Noch nicht fertig: ${missing.join(', ')}. `
           + 'Erst Rollen und Kanäle fertigstellen (derselbe Befehl setzt fort), dann wird gelöscht.');
       }
       ready = true;
-    }, null, before.length ? `vor diesem Lauf fehlen ${before.length}; wird nach Rollen und Kanälen erneut geprüft` : 'erfüllt', true);
+    }, null, readFailures.length ? `wird verweigert: ${readFailures.join('; ')}`
+      : before.length ? `vor diesem Lauf fehlen ${before.length}; wird nach Rollen und Kanälen erneut geprüft` : 'erfüllt', true);
     step('delete', `Sicherung der Einstellungen von ${old.remove.length} Kanälen und Kategorien schreiben`, async () => {
       if (!ready) return 'nicht geschrieben: Voraussetzung fehlt';
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');

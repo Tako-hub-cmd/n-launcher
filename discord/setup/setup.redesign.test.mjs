@@ -160,9 +160,12 @@ test('matching: names, aliases, env IDs, never two candidates, required channels
   const thr = [{ id: '20', name: 'offtopic', type: 0, position: 0 }, { id: '21', name: 'memes', type: 0, position: 1 }, { id: '22', name: 'Lounge', type: 2, position: 2 }];
   const none = { used: new Set() };
   const counted = planOld(thr, none, { threads: new Map([['20', 2]]) });
-  assert.deepEqual(counted.stay.map((x) => [x.ch.id, x.why]), [['20', '2 aktive(r) Thread(s); löschen nur mit --force-delete offtopic']]);
+  assert.deepEqual(counted.stay.map((x) => [x.ch.id, x.why]), [['20', '2 Thread(s), aktiv oder archiviert; löschen nur mit --force-delete offtopic']]);
   assert.deepEqual(planOld(thr, none, { threads: new Map([['20', 2]]), force: ['offtopic'] }).remove.map((c) => c.id), ['20', '21', '22']);
-  assert.deepEqual(planOld(thr, none, { threads: null }).remove.map((c) => c.id), ['22'], 'threads unreadable: only the voice channel goes');
+  // Fail closed: unreadable threads keep the channel, even with --force-delete.
+  assert.deepEqual(planOld(thr, none, { threads: null, force: ['offtopic', 'memes'] }).remove.map((c) => c.id), ['22'], 'threads unreadable: only the voice channel goes');
+  const errs = planOld(thr, none, { threadErrors: new Map([['21', 'archivierte Threads nicht lesbar (403)']]), force: ['memes'] });
+  assert.deepEqual(errs.stay.map((x) => [x.ch.id, x.why]), [['21', 'archivierte Threads nicht lesbar (403); bleibt, auch mit --force-delete']]);
 });
 
 test('wrangler.toml: TICKET_CHANNEL_ID from [vars] and [env.prod.vars]; the repo file has none yet', () => {
@@ -530,11 +533,11 @@ test('the worker ticket channel, active threads and forum posts protect channels
     const plan = await run('--redesign', '--delete-old');
     assert.match(plan, /Kanal #🎫┃support-tickets → 🎫・tickets übernehmen/);
     assert.match(plan, /bleibt: #support \(Forum, 0 Beiträge \(0 aktiv\)\)\s+\(TICKET_CHANNEL_ID des Workers/);
-    assert.match(plan, /bleibt: #offtopic \(Text, 0 Nachrichten, 1 aktive\(r\) Thread\(s\)\)\s+\(1 aktive\(r\) Thread\(s\); löschen nur mit --force-delete offtopic\)/);
+    assert.match(plan, /bleibt: #offtopic \(Text, 0 Nachrichten, Threads: 1 aktiv\)\s+\(1 Thread\(s\), aktiv oder archiviert; löschen nur mit --force-delete offtopic\)/);
     assert.match(plan, /bleibt: #ideen-alt \(Forum, 3 Beiträge \(1 aktiv\)\)/);
     const out = await run('--redesign', '--apply', '--delete-old', '--force-delete', 'memes');
     assert.deepEqual(alive(s, ['601', '602', '603', '604', '605']), ['601', '602', '603', '605']);
-    assert.match(out, /✓\s+löschen: #memes \(Text, 0 Nachrichten, 1 aktive\(r\) Thread\(s\)\)/);
+    assert.match(out, /✓\s+löschen: #memes \(Text, 0 Nachrichten, Threads: 1 aktiv\)/);
     assert.match(out, /Warnung: TICKET_CHANNEL_ID 601 \(Umgebung oder worker\/wrangler\.toml\) ist nicht der #tickets-Kanal 602/);
   } finally {
     delete process.env.TICKET_CHANNEL_ID;
@@ -616,6 +619,117 @@ test('adopted channels keep foreign overwrites, merged; the plan names them', as
   assert.deepEqual([ow('203').allow, ow('777').allow], [String(P.SEND_MESSAGES), String(P.VIEW_CHANNEL)], 'foreign overwrites kept');
   assert.ok(BigInt(ow(GUILD).allow) & P.VIEW_CHANNEL, '@everyone replaced by the proposal');
   assert.ok(ow('bot'));
+});
+
+// --- re-review gaps --------------------------------------------------------------------
+
+const hiddenOw = [{ id: GUILD, type: 0, allow: '0', deny: String(P.VIEW_CHANNEL) }];
+
+test('the /ticket/ pattern never adopts a channel hidden from @everyone; exact names and IDs still do', async () => {
+  // Unit: hidden at channel or category level blocks only the pattern pass.
+  const g = { id: 'G' };
+  const hide = [{ id: 'G', type: 0, allow: '0', deny: String(P.VIEW_CHANNEL) }];
+  assert.equal(matchStructure([{ id: '1', name: 'tickets', type: 0, permission_overwrites: hide }], { guild: g }).byKey.tickets.id, '1', 'exact name');
+  assert.equal(matchStructure([{ id: '1', name: 'ticket-logs', type: 0, permission_overwrites: hide }], { guild: g, env: { TICKET_CHANNEL_ID: '1' } }).byKey.tickets.id, '1', 'TICKET_CHANNEL_ID');
+  const m = matchStructure([{ id: '1', name: 'ticket-logs', type: 0, permission_overwrites: hide }, { id: '2', name: 'support-tickets', type: 0 }], { guild: g });
+  assert.equal(m.byKey.tickets.id, '2', 'the visible candidate is taken');
+  assert.ok(m.hold.has('1'));
+
+  const fake = fakeDiscord({ channels: [
+    { id: '901', name: 'ticket-logs', type: 0, position: 0, permission_overwrites: hiddenOw },
+    { id: '902', name: 'STAFF', type: 4, position: 0, permission_overwrites: hiddenOw },
+    { id: '903', name: 'support-tickets', type: 0, position: 1, parent_id: '902' },
+    { id: '904', name: 'offtopic', type: 0, position: 2 },
+  ] });
+  const { s } = fake;
+  const run = await harness(fake, tmp());
+  const out = await run('--redesign', '--apply', '--delete-old');
+  assert.match(out, /Hinweis: #ticket-logs passt zu 🎫・tickets, ist aber für @everyone unsichtbar: wird nicht übernommen und bleibt/);
+  assert.match(out, /Hinweis: #support-tickets passt zu 🎫・tickets, ist aber für @everyone unsichtbar/);
+  assert.match(out, /✓\s+Kanal 🎫・tickets anlegen/);
+  assert.ok(!['901', '903'].includes(byName(s, '🎫・tickets')[0].id));
+  assert.deepEqual(alive(s, ['901', '902', '903', '904']), ['901', '902', '903'], 'hidden candidates and their category stay, offtopic goes');
+  assert.deepEqual(s.channels.find((c) => c.id === '901').permission_overwrites, hiddenOw, 'its history stays private');
+  assert.match(out, /bleibt: #ticket-logs .*\(für @everyone unsichtbar, nicht als 🎫・tickets übernommen \(sein Verlauf würde öffentlich\); bleibt\)/);
+});
+
+test('archived threads (public, private, forum) block deletion like active ones; unreadable ones fail closed', async () => {
+  const fake = fakeDiscord({
+    channels: [
+      { id: '911', name: 'offtopic', type: 0, position: 0 },
+      { id: '912', name: 'alte-support-faelle', type: 0, position: 1 },
+      { id: '913', name: 'memes', type: 0, position: 2 },
+      { id: '914', name: 'privat-kaputt', type: 0, position: 3 },
+      { id: '915', name: 'news-alt', type: 5, position: 4 },
+      { id: '916', name: 'forum-alt', type: 15, position: 5 },
+    ],
+    hooks: {
+      before: (method, path) => (method === 'GET' && path === '/channels/914/threads/archived/private'
+        ? new Response(JSON.stringify({ message: 'Missing Access' }), { status: 403 }) : undefined),
+    },
+  });
+  const { s } = fake;
+  s.archived['911'] = [{ id: '8001' }, { id: '8002' }];
+  s.archivedPrivate['912'] = [{ id: '8003' }];
+  s.archived['916'] = [{ id: '8004' }];
+  const run = await harness(fake, tmp());
+  const plan = await run('--redesign', '--delete-old');
+  assert.match(plan, /bleibt: #offtopic \(Text, 0 Nachrichten, Threads: 2 archiviert öffentlich\)\s+\(2 Thread\(s\), aktiv oder archiviert; löschen nur mit --force-delete offtopic\)/);
+  assert.match(plan, /bleibt: #alte-support-faelle \(Text, 0 Nachrichten, Threads: 1 archiviert privat\)/);
+  assert.match(plan, /bleibt: #forum-alt \(Forum, 1 Beiträge \(0 aktiv\)\)\s+\(1 Thread\(s\)/);
+  assert.match(plan, /bleibt: #privat-kaputt \(Text, 0 Nachrichten, Threads nicht vollständig lesbar\)\s+\(archivierte Threads nicht lesbar \(GET \/channels\/914\/threads\/archived\/private\?limit=100 -> 403.*\); bleibt, auch mit --force-delete\)/);
+  assert.ok(!s.calls.includes('GET /channels/915/threads/archived/private'), 'announcement channels have no private threads');
+
+  await run('--redesign', '--apply', '--delete-old', '--force-delete', 'offtopic,privat-kaputt');
+  assert.deepEqual(alive(s, ['911', '912', '913', '914', '915', '916']), ['912', '914', '916'], 'offtopic forced, memes and news-alt empty; the rest stays');
+
+  // Without „Threads verwalten" the private archive is unreadable: text channels stay.
+  const all = (1n << 52n) - 1n;
+  const noThreads = fakeDiscord({ channels: [{ id: '921', name: 'memes', type: 0, position: 0 }], botPermissions: String(all & ~(1n << 3n) & ~P.MANAGE_THREADS) });
+  const plan2 = await (await harness(noThreads, tmp()))('--redesign', '--delete-old');
+  assert.match(plan2, /bleibt: #memes .*\(archivierte Threads nicht lesbar \(Bot fehlt „Threads verwalten" für archivierte private Threads\); bleibt, auch mit --force-delete\)/);
+});
+
+test('unreadable onboarding or AutoMod refuses deletion; onboarding channels are never hidden in #team or #log', async () => {
+  let failOnboarding = true;
+  let failAutomod = false;
+  const fake = oldServer({
+    hooks: {
+      before: (method, path) => {
+        if (method === 'GET' && path === `/guilds/${GUILD}/onboarding` && failOnboarding) return new Response(JSON.stringify({ message: 'Missing Permissions' }), { status: 403 });
+        if (method === 'GET' && path === `/guilds/${GUILD}/auto-moderation/rules` && failAutomod) return new Response(JSON.stringify({ message: 'Missing Permissions' }), { status: 403 });
+        return undefined;
+      },
+    },
+  });
+  const { s } = fake;
+  const run = await harness(fake, tmp());
+  const plan = await run('--redesign', '--delete-old');
+  assert.match(plan, /Warnung: Onboarding nicht lesbar \(GET \/guilds\/\d+\/onboarding -> 403.*\); Abhilfe: dem Bot „Server verwalten" geben\. Bis dahin löscht --delete-old nichts\./);
+  assert.match(plan, /○\s+Voraussetzung: .*\(wird verweigert: Onboarding nicht lesbar/);
+
+  const first = await rejects(run('--redesign', '--apply', '--delete-old'));
+  assert.match(first, /Löschen verweigert, nichts gelöscht\. Onboarding nicht lesbar .*Server verwalten/);
+  assert.ok(!s.calls.some((c) => /^DELETE \/channels\/\d+$/.test(c)));
+
+  failOnboarding = false;
+  failAutomod = true;
+  const second = await rejects(run('--redesign', '--apply', '--delete-old'));
+  assert.match(second, /Löschen verweigert, nichts gelöscht\. AutoMod-Regeln nicht lesbar .*Server verwalten/);
+  assert.deepEqual(alive(s, oldIds), oldIds);
+
+  failAutomod = false;
+  await run('--redesign', '--apply', '--delete-old');
+  assert.deepEqual(alive(s, oldIds), [], 'both readable: deletion runs');
+
+  // An onboarding channel called "team" stays visible: a new #team is created instead.
+  const ob = fakeDiscord({ channels: [{ id: '931', name: 'team', type: 0, position: 0 }] });
+  ob.s.onboarding = { default_channel_ids: [], prompts: [{ title: 'Interessen', options: [{ channel_ids: ['931'] }] }] };
+  const out = await (await harness(ob, tmp()))('--redesign', '--apply', '--delete-old');
+  assert.equal(ob.s.channels.find((c) => c.id === '931').name, 'team');
+  assert.deepEqual(ob.s.channels.find((c) => c.id === '931').permission_overwrites, []);
+  assert.notEqual(byName(ob.s, '🛡️・team')[0].id, '931');
+  assert.match(out, /bleibt: #team .*\(im Onboarding verwendet \(„Interessen"\)\)/);
 });
 
 test('a journal from another guild aborts', async () => {

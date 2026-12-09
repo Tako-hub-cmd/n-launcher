@@ -226,8 +226,15 @@ Nach dem Lauf stehen `TICKET_CHANNEL_ID`, `TEAM_ROLE_ID` und `ADMIN_ROLE_ID` fü
   Kategorie, Position, Rechte, Slowmode, bei Sprachkanälen Bitrate. Ohne diese Datei wird nichts gelöscht.
 - Nie gelöscht: Regel-, Community-Updates-, Systemnachrichten-, Sicherheits- und AFK-Kanal des Servers, der Kanal aus
   `TICKET_CHANNEL_ID`, Standardkanäle des Onboardings, AutoMod-Meldekanäle, jeder Kandidat einer unklaren Zuordnung,
-  alles aus `--keep` und Kategorien, in denen so ein Kanal liegt. Kanäle mit aktiven Threads nur mit `--force-delete`.
-  Discords eigene Kanäle werden nie in einen für @everyone unsichtbaren Kanal (#team, #log) übernommen; ist der
+  alles aus `--keep` und Kategorien, in denen so ein Kanal liegt. Kanäle mit Threads (aktiv oder archiviert, öffentlich
+  oder privat, auch geschlossene Ticket-Threads und Forenbeiträge) nur mit `--force-delete`. Lassen sich die Threads eines
+  Kanals nicht lesen (für archivierte private braucht der Bot „Threads verwalten"), bleibt er, auch mit `--force-delete`.
+- Sind Onboarding oder AutoMod-Regeln nicht lesbar, löscht `--delete-old` gar nichts; der Plan nennt, welche Abfrage
+  fehlschlug, und die Abhilfe (dem Bot „Server verwalten" geben).
+- Über das Namensmuster „ticket" wird nur ein Kanal übernommen, den @everyone schon sieht (weder der Kanal noch seine
+  Kategorie verbietet „Kanal ansehen"). Ein privater Kanal wie `ticket-logs` bleibt unverändert stehen, #tickets wird neu
+  angelegt, der Plan nennt ihn. Genauer Name und `TICKET_CHANNEL_ID` übernehmen weiterhin.
+  Discords eigene Kanäle und Kanäle aus dem Onboarding werden nie in einen für @everyone unsichtbaren Kanal (#team, #log) übernommen; ist der
   Systemnachrichten-Kanal schon unsichtbar, warnt der Plan. Rollen werden nie gelöscht, nur die vom Neuaufbau
   angelegten bei der Rücknahme.
 - Gelöschte Kanäle stehen im Journal unter `deleted`.

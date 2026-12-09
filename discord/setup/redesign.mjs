@@ -183,15 +183,21 @@ const compatible = (have, want) => have === want || ([0, 5].includes(have) && [0
 // the environment, name, aliases, name pattern, then Discord's own rules channel.
 // Never guesses between two candidates: those land in `ambiguous` and are never deleted.
 // Every existing channel is used at most once; Discord's own channels (specialChannels) are
-// never adopted into a channel hidden from @everyone.
-export function matchStructure(channels, { journal = {}, env = {}, guild = {}, community = false, news = false } = {}) {
+// never adopted into a channel hidden from @everyone; nor are the IDs in `noHide` (onboarding).
+// The name pattern only adopts a channel @everyone can already see: taking over a private
+// "ticket-logs" would replace its @everyone overwrite and make its history public. Such a
+// channel lands in `hold` (never deleted) and a new channel is created.
+export function matchStructure(channels, { journal = {}, env = {}, guild = {}, community = false, news = false, noHide = [] } = {}) {
   const used = new Set();
   const byKey = {};
   const cats = {};
   const notes = [];
   const ambiguous = new Map();
-  const special = specialChannels(guild);
+  const hold = new Map();
+  const special = new Set([...specialChannels(guild).keys(), ...noHide]);
   const byId = new Map(channels.map((c) => [c.id, c]));
+  const hiddenFromEveryone = (c) => [c, byId.get(c.parent_id)].filter(Boolean).some((x) => (x.permission_overwrites ?? [])
+    .some((o) => o.id === guild.id && Number(o.type ?? 0) === 0 && (BigInt(o.deny ?? 0) & P.VIEW_CHANNEL) !== 0n));
   const take = (c) => { used.add(c.id); return c; };
   const free = (c) => c && !used.has(c.id);
 
@@ -206,8 +212,7 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   for (const ch of STRUCTURE_CHANNELS) {
     const want = targetType(ch, { community, news });
     const hidden = ch.access.everyone === null;
-    const ok = (c) => free(c) && c.type !== 4 && compatible(c.type, want) && !(hidden && special.has(c.id));
-    const j = byId.get(journal.channels?.[ch.key]?.id);
+    const ok = (c) => free(c) && c.type !== 4 && compatible(c.type, want) && !(hidden && special.has(c.id));    const j = byId.get(journal.channels?.[ch.key]?.id);
     if (ok(j)) { byKey[ch.key] = take(j); continue; }
     const envId = ENV_IDS[ch.key] && env[ENV_IDS[ch.key]];
     if (envId) {
@@ -227,7 +232,14 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   for (const pass of Object.keys(candidates)) {
     for (const { ch, ok } of pending) {
       if (byKey[ch.key] !== undefined) continue;
-      const hits = channels.filter((c) => ok(c) && candidates[pass](ch, c));
+      let hits = channels.filter((c) => ok(c) && candidates[pass](ch, c));
+      if (pass === 'pattern') {
+        for (const h of hits.filter(hiddenFromEveryone)) {
+          hold.set(h.id, `für @everyone unsichtbar, nicht als ${ch.name} übernommen (sein Verlauf würde öffentlich); bleibt`);
+          notes.push(`#${h.name} passt zu ${ch.name}, ist aber für @everyone unsichtbar: wird nicht übernommen und bleibt; ${ch.name} wird neu angelegt`);
+        }
+        hits = hits.filter((h) => !hiddenFromEveryone(h));
+      }
       if (hits.length === 1) byKey[ch.key] = take(hits[0]);
       else if (hits.length > 1) {
         byKey[ch.key] = null;
@@ -245,16 +257,20 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
     byKey.regeln = take(rules);
     notes.push(`#${rules.name} ist der Regelkanal der Community und wird zu ${regeln.ch.name}`);
   }
-  for (const id of used) ambiguous.delete(id);
-  return { byKey, cats, used, notes, ambiguous };
+  for (const id of used) { ambiguous.delete(id); hold.delete(id); }
+  return { byKey, cats, used, notes, ambiguous, hold };
 }
 
 // Existing channels and categories that are not part of the new structure, split into what
 // --delete-old removes and what always stays (with the reason).
 //   protect:  Map id -> reason, channels that must stay (worker's ticket channel, onboarding, ...)
-//   threads:  Map parent id -> number of active threads, or null when they could not be read
-//   force:    names or IDs from --force-delete; only overrides active threads
-export function planOld(channels, match, { guild = {}, keep = [], force = [], protect = new Map(), threads = new Map() } = {}) {
+//   threads:  Map parent id -> number of threads, active and archived, or null when the active
+//             ones could not be read at all
+//   threadErrors: Map channel id -> why its archived threads could not be read
+//   force:    names or IDs from --force-delete; only overrides threads that were counted.
+// Fail closed: a channel whose threads could not be read is never deleted, --force-delete or not.
+const THREAD_TYPES = [0, 5, 15, 16];
+export function planOld(channels, match, { guild = {}, keep = [], force = [], protect = new Map(), threads = new Map(), threadErrors = new Map() } = {}) {
   const required = new Map([...specialChannels(guild)].map(([id, why]) => [id, `${why}, von Discord benötigt`]));
   for (const [id, why] of protect) if (!required.has(id)) required.set(id, why);
   const set = (list) => new Set(list.map((k) => k.toLowerCase()));
@@ -265,14 +281,15 @@ export function planOld(channels, match, { guild = {}, keep = [], force = [], pr
   const stay = [];
   const rest = channels.filter((c) => !match.used.has(c.id));
   for (const c of rest.filter((x) => x.type !== 4)) {
-    const active = threads?.get(c.id) ?? 0;
+    const count = threads?.get(c.id) ?? 0;
+    const unreadable = threadErrors.get(c.id) ?? (threads === null && THREAD_TYPES.includes(c.type) ? 'aktive Threads nicht lesbar' : null);
     if (required.has(c.id)) stay.push({ ch: c, why: required.get(c.id) });
     else if (match.ambiguous?.has(c.id)) stay.push({ ch: c, why: `einer von mehreren Kandidaten für ${match.ambiguous.get(c.id)}, wird nie gelöscht` });
+    else if (match.hold?.has(c.id)) stay.push({ ch: c, why: match.hold.get(c.id) });
     else if (kept(c)) stay.push({ ch: c, why: '--keep' });
-    else if (threads === null && [0, 5, 15, 16].includes(c.type) && !forced(c)) {
-      stay.push({ ch: c, why: `aktive Threads nicht lesbar; löschen nur mit --force-delete ${c.name}` });
-    } else if (active && !forced(c)) {
-      stay.push({ ch: c, why: `${active} aktive(r) Thread(s); löschen nur mit --force-delete ${c.name}` });
+    else if (unreadable) stay.push({ ch: c, why: `${unreadable}; bleibt, auch mit --force-delete` });
+    else if (count && !forced(c)) {
+      stay.push({ ch: c, why: `${count} Thread(s), aktiv oder archiviert; löschen nur mit --force-delete ${c.name}` });
     } else remove.push(c);
   }
   const staying = new Set(stay.map((s) => s.ch.id));
