@@ -1,5 +1,6 @@
 import { ApiException, apiError } from '../errors.js';
 import { getGuildMember } from '../lib/discord.js';
+import { licenceState } from '../lib/licence.js';
 import { checkRateLimit } from '../lib/kv.js';
 import { appendAudit, getSession, tokenHashOf } from '../lib/session.js';
 import type { Env } from '../types.js';
@@ -67,11 +68,19 @@ export async function handleValidate(request: Request, env: Env): Promise<Respon
       await appendAudit(env, session.discord_id, 'validate_ok', request, { admin });
     }
 
+    const lic = await licenceState(env, {
+      discordId: session.discord_id, hwid, now: Math.floor(Date.now() / 1000),
+    });
+
     return Response.json({
       ok: true,
-      tier:      'none',  // placeholder until /licence/* is implemented
-      expiresAt: session.expires_at,
+      tier:      lic.status === 'active' && lic.tier ? lic.tier : 'none',
+      expiresAt: session.expires_at,  // session expiry; the licence expiry is in `licence`
       admin,
+      licenceStatus: lic.status,
+      licence: lic.status === 'active' && lic.tier
+        ? { tier: lic.tier, expiresAt: lic.expiresAt }
+        : null,
     });
   } catch (err) {
     if (err instanceof ApiException) {

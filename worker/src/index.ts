@@ -1,5 +1,6 @@
 import { apiError } from './errors.js';
 import { handleCallback, handleLogout, handleRefresh, handleStart } from './routes/auth.js';
+import { handleRedeem } from './routes/licence.js';
 import { handleHealth } from './routes/health.js';
 import { handleValidate } from './routes/session.js';
 import type { Env } from './types.js';
@@ -36,6 +37,8 @@ export default {
         response = await handleLogout(request, env);
       } else if (pathname === '/session/validate' && method === 'GET') {
         response = await handleValidate(request, env);
+      } else if (pathname === '/licence/redeem' && method === 'POST') {
+        response = await handleRedeem(request, env);
       } else {
         response = Response.json({ ok: false, error: { code: 'E_NOT_FOUND', message: 'Not found' } }, { status: 404 });
       }
