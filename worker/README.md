@@ -27,6 +27,28 @@ Set per Worker in the dashboard (Settings → Variables and Secrets, type **Secr
 Locally, copy `.dev.vars.example` to `.dev.vars` (git-ignored). `wrangler dev` and
 `discord/setup/setup.mjs` read it.
 
+## Bot-Befehle und Tickets
+
+Einmalig einzurichten, sobald der Worker mit den neuen Routen deployt ist. Solange die Werte leer
+sind, antwortet `/interactions` mit 401 und Tickets melden „Tickets sind noch nicht eingerichtet.“.
+
+1. **Vars füllen.** `.dev.vars` aus `.dev.vars.example` anlegen und dort den Bot-Token eintragen
+   (den Token nirgendwo sonst einfügen). Dann `node worker/scripts/register-commands.mjs --ids-only`
+   ausführen. Das Skript gibt `verify_key`, die ID von `#tickets` und die ID der Rolle „Team“ aus.
+   Eintragen in `wrangler.toml` (`[vars]` und `[env.prod.vars]`, gleiche Werte):
+   `DISCORD_PUBLIC_KEY` = `verify_key`, `TICKET_CHANNEL_ID`, `TEAM_ROLE_ID`. Alle drei sind öffentlich.
+2. **Befehle registrieren.** `node worker/scripts/register-commands.mjs`
+   (Produktion: `node worker/scripts/register-commands.mjs --env prod`).
+3. **Interactions Endpoint URL.** Developer Portal → General Information → Interactions Endpoint URL
+   = `https://<worker-host>/interactions` → Speichern. Discord prüft die URL mit einem PING; der Worker
+   muss dafür bereits mit gesetztem `DISCORD_PUBLIC_KEY` deployt sein.
+4. **Befehle freigeben.** Servereinstellungen → Integrationen → die App → `key` und `lizenz` für die
+   Admin-Rolle erlauben. Die Befehle sind per `default_member_permissions: "0"` standardmäßig versteckt.
+5. **Bot-Rechte in #tickets.** Private Threads erstellen, Nachrichten in Threads senden, Threads
+   verwalten. Damit die Erwähnungen der Rollen Team und Admin die Mitglieder wirklich in den privaten
+   Thread holen, entweder beide Rollen erwähnbar machen oder dem Bot „@everyone, @here und alle Rollen
+   erwähnen“ geben.
+
 ## Data
 
 | | Staging | Prod |

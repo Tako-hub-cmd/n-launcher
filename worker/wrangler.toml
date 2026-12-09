@@ -9,6 +9,12 @@ GUILD_ID           = "1560633581502599311"
 ADMIN_ROLE_ID      = "1570896411468243171"
 RELEASE_CHANNEL_ID = "1570896476517699674"
 DISCORD_INVITE     = "u9a7gHQYnH"
+# Filled at rollout via `node worker/scripts/register-commands.mjs --ids-only`
+# (TICKET_CHANNEL_ID = #tickets, TEAM_ROLE_ID = role "Team", DISCORD_PUBLIC_KEY = printed verify_key; public, so a var).
+# While empty: /interactions answers 401 and tickets report "not set up".
+TICKET_CHANNEL_ID  = ""
+TEAM_ROLE_ID       = ""
+DISCORD_PUBLIC_KEY = ""
 
 # Staging D1 (WEUR). schema.sql applied 2026-12-09.
 [[d1_databases]]
@@ -32,6 +38,10 @@ GUILD_ID           = "1560633581502599311"
 ADMIN_ROLE_ID      = "1570896411468243171"
 RELEASE_CHANNEL_ID = "1570896476517699674"
 DISCORD_INVITE     = "u9a7gHQYnH"
+# Same values as staging (one server, one app); fill via `register-commands.mjs --ids-only` at rollout.
+TICKET_CHANNEL_ID  = ""
+TEAM_ROLE_ID       = ""
+DISCORD_PUBLIC_KEY = ""
 
 # Prod D1 (WEUR). schema.sql applied 2026-12-09.
 [[env.prod.d1_databases]]
