@@ -12,8 +12,11 @@ import networkConfig from '../../loader/api/network.json';
 const isDev = !app.isPackaged;
 
 // In dev: writes to console. In prod: appends to the platform log file (DevTools are disabled there).
-function log(level: 'warn' | 'error', msg: string): void {
-  const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] ${msg}`;
+// Usage: log('warn', 'netz-sperre', 'blockiert: %s', url)
+function log(level: 'warn' | 'error', ns: string, fmt: string, ...args: unknown[]): void {
+  let i = 0;
+  const msg = fmt.replace(/%s/g, () => String(args[i++] ?? ''));
+  const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] [${ns}] ${msg}`;
   if (isDev) {
     console[level](line);
   } else {
@@ -56,15 +59,14 @@ app.on('web-contents-created', (_e, contents) => {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 });
 
-// allowedPort: '' = standard HTTPS port (443) only; set to e.g. '8787' for wrangler dev.
 function isApiUrl(url: string, apiHost: string, allowedPort: string): boolean {
   try {
     const u = new URL(url);
-    return (
-      u.protocol === 'https:' &&
-      u.hostname === apiHost &&
-      (u.port === '' || u.port === allowedPort)
-    );
+    // allowedPort === '' → standard port (443) only.
+    // allowedPort !== '' → also allows that explicit port (e.g. '8787' for wrangler dev).
+    // The guard on allowedPort !== '' prevents an empty string from acting as a wildcard.
+    const portOk = u.port === '' || (allowedPort !== '' && u.port === allowedPort);
+    return u.protocol === 'https:' && u.hostname === apiHost && portOk;
   } catch { return false; }
 }
 
@@ -81,7 +83,7 @@ function lockDownSession(apiHost: string, allowedPort: string): void {
       url.startsWith('file://') ||
       url.startsWith('devtools://') ||
       isApiUrl(url, apiHost, allowedPort);
-    if (!allowed) log('warn', `[netz-sperre] blockiert: ${url}`);
+    if (!allowed) log('warn', 'netz-sperre', 'blockiert: %s', url);
     callback({ cancel: !allowed });
   });
 }
