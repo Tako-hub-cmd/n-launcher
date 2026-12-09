@@ -48,8 +48,11 @@ Ticket-Threads schreiben · **verwalten** = schreiben und moderieren · — = un
 | HILFE | `❓・faq` | Text | Häufige Fragen nach Thema | lesen | lesen | lesen | verwalten |
 | | `🧾・fehlercodes` | Text | Alle Codes aus `contract.json` | lesen | lesen | lesen | verwalten |
 | | `🎫・tickets` | Text | Knopf „Ticket öffnen", private Threads (Vorgabe) | threads | threads | verwalten | verwalten |
-| COMMUNITY | `💬・chat` | Text | Austausch unter Kunden, kein Support | — | schreiben | verwalten | verwalten |
-| | `📮・vorschläge` | Forum | Ein Beitrag pro Idee, Tags durch das Team | — | schreiben | verwalten | verwalten |
+| COMMUNITY | `💬・chat` | Text | Austausch in der Community, kein Support | schreiben | lesen | verwalten | verwalten |
+| | `📮・vorschläge` | Forum | Ein Beitrag pro Idee, Tags durch das Team | schreiben | lesen | verwalten | verwalten |
+
+COMMUNITY nach Entscheidung 3 (Kunde von Hand): offen für alle Mitglieder. Mit `KUNDE_AUTO = true`
+gilt der ursprüngliche Vorschlag: @everyone —, Kunde schreiben.
 | TEAM | `🛡️・team` | Text | Absprachen im Team | — | — | schreiben | verwalten |
 | | `📋・log` | Text | AutoMod-Meldungen, später Worker-Protokoll | — | — | lesen | verwalten |
 
@@ -75,7 +78,7 @@ Von oben nach unten. Rollen-Icons brauchen Boost-Stufe 2.
 | Nexus (Bot, verwaltet) | keine | – | nein | Bot-Rolle der Discord-App |
 | **Admin** | `#E8202F` Markenrot | Krone, ganz rot | ja | Betreiber. `/key`, `/lizenz`, Servereinstellungen (Vorgabe) |
 | **Team** | `#FF8A92` helles Rot | Schild weiß, roter Kern | ja | Tickets bearbeiten, erwähnt, darf schließen, keine Befehle (Vorgabe) |
-| **Kunde** | `#F2F2F4` Markenweiß | Stein, Oberseite rot | ja | Hat eine Lizenz eingelöst, schaltet COMMUNITY frei (neu) |
+| **Kunde** | `#F2F2F4` Markenweiß | Stein, Oberseite rot | ja | Hat eine Lizenz eingelöst; vorerst von Hand vergeben (neu, Entscheidung 3) |
 | Tester | `#A3A3AD` Grau | Flasche, rote Füllung | nein | Bleibt wie bisher |
 | Benachrichtigungen | keine | – | nein | Selbst gewählt im Onboarding, wird bei Ankündigung, Release, Störung erwähnt |
 
@@ -219,6 +222,12 @@ Nur, was der Betreiber festlegen muss:
 3. **Kunde-Rolle und Chat.** Vorschlag: Der Worker vergibt „Kunde" beim Einlösen und entzieht sie
    bei Ablauf (täglicher Cron), und #chat sowie #vorschläge sind nur für Kunden. Alternative: Rolle
    von Hand durch das Team, Chat für alle.
+   **Entschieden (2026-12-09): die Alternative.** Das Team vergibt „Kunde" vorerst von Hand.
+   #chat und #vorschläge sind für alle Mitglieder (@everyone) sichtbar und beschreibbar. Kunde
+   bleibt als Rolle (Farbe, Emblem, getrennt angezeigt) und hat dort dieselben Leserechte wie in den
+   übrigen Kanälen. Die automatische Variante ist ein Schalter: `KUNDE_AUTO = true` in
+   `discord/design/structure.mjs`, danach `setup.mjs --redesign` erneut ausführen; der Worker muss die
+   Rolle dann beim Einlösen vergeben und bei Ablauf entziehen (noch nicht gebaut).
 4. **Name.** Der Server heißt „Nexus", der Launcher zeigt „N Launcher". Vorschlag: überall
    „Nexus", im Launcher-Titel „Nexus Launcher".
 5. **Kanal-Präfixe.** Unicode-Emoji wie vorgeschlagen oder schlicht ohne Emoji (`willkommen`).

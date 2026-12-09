@@ -10,13 +10,24 @@
 //         'threads' = may only write in private threads they were added to (tickets),
 //         'verwalten' = read, write and moderate.
 
+// Owner decision 3 (2026-12-09): "Kunde" is assigned by hand for now, so #chat and #vorschläge
+// are open to every member. true = the proposal's automatic variant (the worker assigns Kunde on
+// redeem and removes it on expiry; the community channels are Kunde-only). Flip it here only.
+export const KUNDE_AUTO = false;
+
+const COMMUNITY_ACCESS = KUNDE_AUTO
+  ? { everyone: null, kunde: 'schreiben', team: 'verwalten', admin: 'verwalten' }
+  // Kunde keeps the read right it has everywhere else; writing comes from @everyone.
+  : { everyone: 'schreiben', kunde: 'lesen', team: 'verwalten', admin: 'verwalten' };
+
 export const ROLES = [
   { key: 'admin', name: 'Admin', color: '#E8202F', icon: 'roles/role_admin.png', hoist: true,
     purpose: 'Betreiber. Alle /key- und /lizenz-Befehle, Servereinstellungen.' },
   { key: 'team', name: 'Team', color: '#FF8A92', icon: 'roles/role_team.png', hoist: true,
     purpose: 'Bearbeitet Tickets: wird im Ticket erwähnt, sieht alle Tickets, darf schließen. Keine Befehlsrechte.' },
   { key: 'kunde', name: 'Kunde', color: '#F2F2F4', icon: 'roles/role_kunde.png', hoist: true,
-    purpose: 'Hat eine Lizenz eingelöst. Schaltet die Community-Kanäle frei.' },
+    purpose: KUNDE_AUTO ? 'Hat eine Lizenz eingelöst. Schaltet die Community-Kanäle frei.'
+      : 'Hat eine Lizenz eingelöst. Wird vorerst vom Team von Hand vergeben.' },
   { key: 'tester', name: 'Tester', color: '#A3A3AD', icon: 'roles/role_tester.png', hoist: false,
     purpose: 'Testet Vorabversionen. Bleibt wie bisher, ohne eigene Kanäle.' },
   { key: 'updates', name: 'Benachrichtigungen', color: null, icon: null, hoist: false,
@@ -70,11 +81,12 @@ export const CATEGORIES = [
     name: 'COMMUNITY',
     channels: [
       { key: 'chat', name: '💬・chat', type: 'text', post: null,
-        topic: 'Austausch unter Kunden. Kein Support hier, dafür gibt es Tickets.',
-        access: { everyone: null, kunde: 'schreiben', team: 'verwalten', admin: 'verwalten' } },
+        topic: KUNDE_AUTO ? 'Austausch unter Kunden. Kein Support hier, dafür gibt es Tickets.'
+          : 'Austausch in der Community. Kein Support hier, dafür gibt es Tickets.',
+        access: COMMUNITY_ACCESS },
       { key: 'vorschlaege', name: '📮・vorschläge', type: 'forum', post: null,
         topic: 'Ein Beitrag pro Idee. Das Team markiert, was eingeplant ist.',
-        access: { everyone: null, kunde: 'schreiben', team: 'verwalten', admin: 'verwalten' } },
+        access: COMMUNITY_ACCESS },
     ],
   },
   {
