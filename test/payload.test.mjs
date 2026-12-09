@@ -125,6 +125,54 @@ test('valid signature: fetchManifest succeeds', async () => {
   assert.equal(r.value.size, 42);
 });
 
+test('fetchManifest: version below minVersion → E_PAYLOAD_VERSION', async () => {
+  const fields = makeManifestFields({ version: '0.9.0' });
+  const manifest = signManifest(fields);
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch, { minVersion: '1.0.0' }));
+  const r = await manager.fetchManifest();
+  await w.close();
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_PAYLOAD_VERSION');
+});
+
+test('fetchManifest: version below stored floor (ratchet) → E_PAYLOAD_VERSION', async () => {
+  let stored = '1.5.0';
+  // Try to load v1.4.0 after the ratchet is at 1.5.0 — should be rejected.
+  const fields = makeManifestFields({ version: '1.4.0' });
+  const manifest = signManifest(fields);
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch, {
+    getStoredMinVersion: () => stored,
+    setStoredMinVersion: v => { stored = v; },
+  }));
+  const r = await manager.fetchManifest();
+  await w.close();
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_PAYLOAD_VERSION');
+});
+
+test('fetchManifest: ratchet advances to accepted version', async () => {
+  let stored = '0.0.0';
+  const fields = makeManifestFields({ version: '1.0.0' });
+  const manifest = signManifest(fields);
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+  });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch, {
+    getStoredMinVersion: () => stored,
+    setStoredMinVersion: v => { stored = v; },
+  }));
+  const r = await manager.fetchManifest();
+  await w.close();
+  assert.equal(r.ok, true);
+  assert.equal(stored, '1.0.0', 'ratchet should advance to accepted version');
+});
+
 test('tampered manifest: E_MANIFEST_SIGNATURE before any download request', async () => {
   const fields = makeManifestFields();
   const manifest = signManifest(fields);

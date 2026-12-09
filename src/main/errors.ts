@@ -30,6 +30,7 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_FW_FLASH:        { message: 'Firmware-Flash fehlgeschlagen.',                 recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
   E_FORBIDDEN:          { message: 'Keine Berechtigung für diese Aktion.',           recommendation: 'Wende dich an den Administrator.' },
   E_MANIFEST_SIGNATURE: { message: 'Manifest-Signatur ungültig.',                  recommendation: 'Starte die Anwendung neu oder installiere sie neu.' },
+  E_PAYLOAD_VERSION:    { message: 'Payload-Version veraltet.',                    recommendation: 'Starte die Anwendung neu und aktualisiere den Launcher.' },
   E_TARGET_TIMEOUT:     { message: 'Ziel-Prozess nicht gestartet.',                recommendation: 'Starte DayZ_x64.exe und versuche es erneut.' },
   E_SESSION_LOST:       { message: 'Verbindung zum Payload unterbrochen.',          recommendation: 'Starte den Launcher neu.' },
   E_PAYLOAD_SIZE:       { message: 'Payload-Größe stimmt nicht überein.',           recommendation: 'Prüfe deine Internetverbindung und lade erneut.' },

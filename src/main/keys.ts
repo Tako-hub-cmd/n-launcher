@@ -14,13 +14,23 @@ import crypto from 'node:crypto';
 //
 // PLACEHOLDER: RFC 8032 §6.1 Test Vector 1 public key.
 // This key is public knowledge and will NOT validate production manifests.
-// Replace it at build time by injecting the real key via an environment variable
-// or a secrets manager, e.g.:
-//   const PAYLOAD_SIGNING_KEY_PEM = process.env.NEXUS_SIGNING_PUBLIC_KEY ?? PLACEHOLDER_PEM;
-const PAYLOAD_SIGNING_KEY_PEM =
+// Replace at build time — see generation instructions above.
+const PLACEHOLDER_PEM =
   '-----BEGIN PUBLIC KEY-----\n' +
   'MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n' +
   '-----END PUBLIC KEY-----\n';
+
+// NEXUS_SIGNING_PUBLIC_KEY: development override.
+// When set, this environment variable replaces the compiled-in placeholder at runtime.
+// In production, leave this unset so the key is pinned at build time and cannot be
+// changed without a code change. If you use a secrets manager to populate it at startup,
+// document that it allows key rotation without a rebuild — an intentional trade-off, but
+// one that weakens the build-time pin.
+// Env vars on Windows cannot contain literal newlines; encode them as \n (backslash-n).
+const runtimeKeyPem = process.env['NEXUS_SIGNING_PUBLIC_KEY'];
+const PAYLOAD_SIGNING_KEY_PEM = runtimeKeyPem
+  ? runtimeKeyPem.replace(/\\n/g, '\n')
+  : PLACEHOLDER_PEM;
 
 let _cached: crypto.KeyObject | undefined;
 

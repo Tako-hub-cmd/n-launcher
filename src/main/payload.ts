@@ -37,9 +37,10 @@ export interface PayloadDeps {
   endpoint: string;
   logPath: string;
   /**
-   * Minimum accepted manifest version (semver, e.g. "1.2.0").
-   * Rejects signed manifests with an older version to block replay attacks.
-   * Defaults to "0.0.0" when omitted.
+   * Hard floor for the manifest version (semver, e.g. "1.2.0").
+   * The effective floor is max(minVersion, last stored version) so once a
+   * higher version is accepted, older ones are permanently rejected even if
+   * the caller passes a lower minVersion. Defaults to "0.0.0" when omitted.
    */
   minVersion?: string;
   onProgress?: (p: DownloadProgress) => void;
@@ -47,6 +48,9 @@ export interface PayloadDeps {
   signingKey?: crypto.KeyObject;
   /** Override process-running detection — for tests only. */
   isRunning?: (name: string) => Promise<boolean>;
+  /** Override stored-version persistence — for tests only. */
+  getStoredMinVersion?: () => string;
+  setStoredMinVersion?: (v: string) => void;
 }
 
 // X25519 SubjectPublicKeyInfo DER prefix: SEQUENCE { SEQUENCE { OID 1.3.101.110 } BIT STRING ... }
@@ -61,6 +65,12 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 // Windows: TerminateProcess does not immediately release file handles — retry unlink.
 const UNLINK_RETRIES = 20;
 const UNLINK_RETRY_MS = 100;
+
+// Error codes from /session/validate that mean "backend is temporarily unavailable".
+// All other non-ok codes (E_TOKEN_EXPIRED, E_HWID_MISMATCH, E_BANNED, E_LICENCE_*) are fatal.
+const SESSION_VALIDATE_GRACE_CODES = new Set([
+  'E_TIMEOUT', 'E_RATE_LIMIT', 'E_INTERNAL',
+]);
 
 function mkErr(code: string): ServiceError {
   return toServiceError(code);
@@ -103,7 +113,28 @@ async function unlinkRetry(filePath: string): Promise<void> {
     try { fs.unlinkSync(filePath); return; } catch { /* still locked */ }
     await new Promise<void>(r => setTimeout(r, UNLINK_RETRY_MS));
   }
-  try { fs.unlinkSync(filePath); } catch { /* give up — orphan swept at next boot */ }
+  try { fs.unlinkSync(filePath); } catch { /* give up */ }
+}
+
+/**
+ * Removes all run/* directories that do not belong to the current session.
+ * Call once at launcher startup to sweep decrypted payloads from crashed sessions.
+ * @param currentSessionId — if provided, this session's directory is preserved.
+ */
+export function sweepOrphanRunDirs(currentSessionId?: string): void {
+  try {
+    const nexusBase = path.join(
+      process.env['LOCALAPPDATA'] ?? process.env['TEMP'] ?? 'C:\\Temp',
+      'Nexus',
+    );
+    const runBase = path.join(nexusBase, 'run');
+    if (!fs.existsSync(runBase)) return;
+    for (const entry of fs.readdirSync(runBase, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name === currentSessionId) continue;
+      try { fs.rmSync(path.join(runBase, entry.name), { recursive: true, force: true }); } catch { /* skip */ }
+    }
+  } catch { /* non-fatal */ }
 }
 
 // ── PayloadManager ────────────────────────────────────────────────────────────
@@ -145,6 +176,29 @@ export class PayloadManager {
     return this.heartbeatPort;
   }
 
+  // ── Version-floor persistence ─────────────────────────────────────────────
+
+  private minVersionPath(): string {
+    return path.join(
+      process.env['LOCALAPPDATA'] ?? process.env['TEMP'] ?? 'C:\\Temp',
+      'Nexus', 'minver.txt',
+    );
+  }
+
+  private getStoredMinVersion(): string {
+    if (this.deps.getStoredMinVersion) return this.deps.getStoredMinVersion();
+    try { return fs.readFileSync(this.minVersionPath(), 'utf8').trim(); } catch { return '0.0.0'; }
+  }
+
+  private setStoredMinVersion(v: string): void {
+    if (this.deps.setStoredMinVersion) { this.deps.setStoredMinVersion(v); return; }
+    try {
+      const p = this.minVersionPath();
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, v, 'utf8');
+    } catch { /* non-fatal */ }
+  }
+
   // ── fetchManifest ─────────────────────────────────────────────────────────
 
   async fetchManifest(): Promise<Result<ManifestResponse>> {
@@ -173,10 +227,20 @@ export class PayloadManager {
 
     if (!valid) return { ok: false, error: mkErr('E_MANIFEST_SIGNATURE') };
 
-    // Downgrade protection: reject manifests older than minVersion to block replay.
-    const min = this.deps.minVersion ?? '0.0.0';
-    if (semverCompare(raw.version, min) < 0) {
-      return { ok: false, error: mkErr('E_MANIFEST_SIGNATURE') };
+    // Downgrade protection: effective floor is max(configured, stored).
+    // Once a higher version is accepted, older ones are permanently rejected — this
+    // prevents replay of a known-vulnerable manifest even with a valid signature.
+    const configuredMin = this.deps.minVersion ?? '0.0.0';
+    const storedMin = this.getStoredMinVersion();
+    const effectiveMin = semverCompare(configuredMin, storedMin) >= 0 ? configuredMin : storedMin;
+
+    if (semverCompare(raw.version, effectiveMin) < 0) {
+      return { ok: false, error: mkErr('E_PAYLOAD_VERSION') };
+    }
+
+    // Ratchet the floor up so a replay of this version is the worst case.
+    if (semverCompare(raw.version, storedMin) > 0) {
+      this.setStoredMinVersion(raw.version);
     }
 
     this.manifest = raw;
@@ -315,6 +379,11 @@ export class PayloadManager {
   // ── launch ────────────────────────────────────────────────────────────────
 
   async launch(filePath: string, env: Record<string, string>): Promise<Result<void>> {
+    // If heartbeat() was called but hasn't completed listen() yet, wait for the port.
+    // This makes it impossible to call launch() before the heartbeat port is set.
+    if (this.heartbeatPort === null && this.heartbeatReady !== null) {
+      await this.heartbeatReady;
+    }
     try {
       const logFd = fs.openSync(this.deps.logPath, 'a');
       const child = spawn(filePath, [], {
@@ -356,8 +425,17 @@ export class PayloadManager {
    *   2. POST /beat  { token }   → loader validates token, then calls /session/validate.
    *      - Backend ok            → { ok: true };  deadline reset to HEARTBEAT_DEAD_MS.
    *      - Backend unreachable   → { ok: true };  deadline shortened to HEARTBEAT_GRACE_MS.
+   *        (unreachable = network throw OR ok:false with a retryable code like E_INTERNAL)
    *      - Session invalid       → { ok: false }; cleanup() + E_SESSION_LOST.
+   *        (invalid = ok:false with a fatal code like E_TOKEN_EXPIRED, E_BANNED, E_LICENCE_*)
    *   3. No /beat within HEARTBEAT_DEAD_MS → cleanup() + E_SESSION_LOST.
+   *
+   * Fix for response-before-cleanup race:
+   *   abortReason captures WHY we are aborting. The abort-signal handler always calls
+   *   resolveOnce(abortReason) — so the heartbeat promise resolves with the right result
+   *   regardless of which code path triggered cleanup().
+   *   In the invalid-session path, res.end() is awaited BEFORE cleanup() so the rejection
+   *   is fully transmitted before closeAllConnections() can destroy the socket.
    */
   heartbeat(intervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS): Promise<Result<void>> {
     let resolveReady!: () => void;
@@ -369,6 +447,9 @@ export class PayloadManager {
         if (!resolved) { resolved = true; resolve(v); }
       };
 
+      // Set before calling cleanup() so the abort-signal handler picks up the right reason.
+      let abortReason: Result<void> = { ok: true, value: undefined };
+
       let deadlineTimer: ReturnType<typeof setTimeout>;
       this.heartbeatAbort = new AbortController();
       const { signal } = this.heartbeatAbort;
@@ -376,8 +457,8 @@ export class PayloadManager {
       const setDeadline = (ms: number) => {
         clearTimeout(deadlineTimer);
         deadlineTimer = setTimeout(async () => {
+          abortReason = { ok: false, error: mkErr('E_SESSION_LOST') };
           await this.cleanup();
-          resolveOnce({ ok: false, error: mkErr('E_SESSION_LOST') });
         }, ms);
       };
 
@@ -405,7 +486,6 @@ export class PayloadManager {
             setDeadline(HEARTBEAT_DEAD_MS);
 
           } else if (req.method === 'POST' && req.url === '/beat') {
-            // Validate the beat token the payload received from /hello.
             let parsed: Record<string, unknown> = {};
             try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* ignore */ }
             if (!beatToken || parsed['token'] !== beatToken || Date.now() > beatTokenExpiry) {
@@ -415,29 +495,40 @@ export class PayloadManager {
             }
             beatToken = null; // single-use
 
-            // Check session validity with the backend on every beat.
+            // Classify the /session/validate response:
+            //   null  → backend unreachable (network throw or retryable error code) → grace
+            //   false → backend says session is dead (fatal code) → kill
+            //   true  → session is active → reset deadline
             let sessionValid: boolean | null = null;
             try {
               const vr = await this.deps.api.post<{ valid: boolean }>(
                 '/session/validate',
                 { token: this.deps.sessionToken, hwid: this.deps.hwid },
               );
-              sessionValid = vr.ok ? vr.value.valid : false;
+              if (vr.ok) {
+                sessionValid = vr.value.valid;
+              } else if (SESSION_VALIDATE_GRACE_CODES.has(vr.error.code)) {
+                sessionValid = null; // transient (500, 429, timeout) — grace
+              } else {
+                sessionValid = false; // fatal (expired, banned, licence, etc.) — kill
+              }
             } catch {
-              sessionValid = null; // unreachable — grace
+              sessionValid = null; // network unreachable — grace
             }
 
             if (sessionValid === null) {
-              // Backend unreachable: shorten deadline but don't kill yet.
               setDeadline(HEARTBEAT_GRACE_MS);
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: true }));
             } else if (!sessionValid) {
-              // Respond before cleanup so the payload receives the rejection.
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ ok: false }));
+              abortReason = { ok: false, error: mkErr('E_SESSION_LOST') };
+              // Await the response flush so the payload receives the rejection
+              // before closeAllConnections() (called inside the abort handler) can destroy the socket.
+              await new Promise<void>(r => {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false }), r);
+              });
               await this.cleanup();
-              resolveOnce({ ok: false, error: mkErr('E_SESSION_LOST') });
             } else {
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: true }));
@@ -452,6 +543,11 @@ export class PayloadManager {
 
       this.heartbeatServer = server;
 
+      server.on('error', async () => {
+        abortReason = { ok: false, error: mkErr('E_INTERNAL') };
+        await this.cleanup();
+      });
+
       server.listen(0, '127.0.0.1', () => {
         this.heartbeatPort = (server.address() as { port: number }).port;
         setDeadline(HEARTBEAT_DEAD_MS);
@@ -464,9 +560,9 @@ export class PayloadManager {
         this.heartbeatServer = null;
         if (s) {
           s.closeAllConnections?.();
-          s.close(() => resolveOnce({ ok: true, value: undefined }));
+          s.close(() => resolveOnce(abortReason));
         } else {
-          resolveOnce({ ok: true, value: undefined });
+          resolveOnce(abortReason);
         }
       });
     });
