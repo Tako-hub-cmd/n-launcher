@@ -59,6 +59,19 @@ export function makeGlyphs(sw = 2) {
     // --- list bullet --------------------------------------------------------
     arrow: p('M4 12h15M13.5 6.5L19 12l-5.5 5.5'),
 
+    // --- redesign: sales, releases, announcements ---------------------------
+    announce: p('M3.5 10v4a1 1 0 0 0 1 1h2.5l8.5 4.5v-15L7 9H4.5a1 1 0 0 0-1 1Z') + p('M7.5 15l1.4 4.5h2.4')
+            + p('M19 9.2a4 4 0 0 1 0 5.6', A),
+    cart:     p('M2.5 4h2.6l2.3 11h11.1l2-7.5H6.2') + circ(9.5, 19.5, 1.4) + circ(16.5, 19.5, 1.4)
+            + p('M13 8.6v4.2M10.9 10.7h4.2', A),
+    clock:    circ(12, 12, 9) + p('M12 7v5.2l3.4 2.1', A),
+    lifetime: p('M12 12c-1.9-2.6-3.6-3.9-5.4-3.9a3.9 3.9 0 0 0 0 7.8c1.8 0 3.5-1.3 5.4-3.9s3.6-3.9 5.4-3.9a3.9 3.9 0 0 1 0 7.8c-1.8 0-3.5-1.3-5.4-3.9Z'),
+    shield:   p('M12 3l8 3v5.5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6Z') + p('M8.6 12.2l2.4 2.4 4.4-4.8', A),
+    new:      rect(3.5, 3.5, 17, 17, 4) + p('M12 8.2v7.6M8.2 12h7.6', A),
+    fix:      p('M20.9 8.9A5 5 0 1 1 15.1 3.1L17.3 6.7Z') + p('M12.5 11.5L4 20'),
+    bell:     p('M6 16.5v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z') + p('M10.2 21a2 2 0 0 0 3.6 0', A),
+    lock:     rect(5, 11, 14, 10, 2) + p('M8 11V7.5a4 4 0 0 1 8 0V11') + dot(12, 16, A, 1.5),
+
     // --- role icons (not emojis) -------------------------------------------
     role_admin:  p('M3.5 17.5L4.5 7.5 9 11.5 12 5l3 6.5 4.5-4L20.5 17.5Z', A) + p('M4.5 21h15', A),
     role_team:   p('M12 3l8 3v5.5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6Z'),
@@ -78,4 +91,25 @@ export const EMOJI = [
   'faq', 'rules', 'ticket', 'support', 'log',
   'esp', 'aimbot', 'radar', 'chest', 'patch',
   'ban', 'unban', 'arrow',
+  // redesign 2026-12: sales, releases, announcements
+  'announce', 'cart', 'clock', 'lifetime', 'shield', 'new', 'fix', 'bell', 'lock',
 ];
+
+// Not a line glyph: the Nexus mark itself as an emoji (rendered in scenes.mjs).
+export const LOGO_EMOJI = 'nexus';
+
+// Role emblems: filled silhouettes, because role icons are shown at 16-20 px next to a name,
+// where 2-unit lines turn to mush. Each has a distinct outline and one red element
+// (Admin, the top rank, is fully red).
+export function makeEmblems() {
+  const f = (d, c) => `<path d="${d}" fill="${c}"/>`;
+  return {
+    admin:  f('M2.8 18.2L4 6.6l5 4.4L12 3.8l3 7.2 5-4.4 1.2 11.6Z', A) + `<rect x="2.8" y="19.4" width="18.4" height="2.4" rx="1" fill="${A}"/>`,
+    team:   f('M12 1.8l9 3.4v6.2c0 5.7-3.9 9.6-9 11.2-5.1-1.6-9-5.5-9-11.2V5.2Z', L)
+          + f('M12 6.2l4.8 1.8v3.6c0 3.2-2 5.4-4.8 6.4-2.8-1-4.8-3.2-4.8-6.4V8Z', A),
+    kunde:  f('M6.2 3.5h11.6l4.2 5.8H2Z', A) + f('M2 10.7h20L12 22Z', L),
+    tester: f('M8.6 2h6.8v2h-1.2v5.4l5.9 10.1A1.8 1.8 0 0 1 18.5 22h-13a1.8 1.8 0 0 1-1.6-2.5L9.8 9.4V4H8.6Z', M)
+          + f('M6.9 16h10.2l2 3.5a1 1 0 0 1-.9 1.5H5.8a1 1 0 0 1-.9-1.5Z', A),
+  };
+}
+export const EMBLEMS = ['admin', 'team', 'kunde', 'tester'];

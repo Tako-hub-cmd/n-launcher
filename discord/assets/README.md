@@ -28,7 +28,8 @@ Bild und bricht mit `E_SAFE_AREA` ab, wenn eins davon den Bereich verlässt, den
 | Kontur | `#F2F2F4` | Linien, Schrift |
 | Nebenton | `#8A8A93` | ruhige Nebenlinien, Splash-Schriftzug |
 
-Emojis und Rollen-Icons liegen auf einem 24er-Raster mit Strich 2, also genau 2 px bei 24 px Anzeige.
+Emojis liegen auf einem 24er-Raster mit Strich 2, also genau 2 px bei 24 px Anzeige. Rollen-Icons sind seit dem
+Redesign gefüllte Embleme auf demselben Raster: Discord zeigt sie mit 16–20 px neben dem Namen, dort zerfallen Linien.
 Rot ist nur auf dem Teil, der die Bedeutung trägt. Vollständig rot sind nur `nx_fail` und `nx_ban`.
 Sternenfeld nur auf Icon, Banner, Splash. Einziger Verlauf: der rote Schein.
 
@@ -64,6 +65,19 @@ Jedes Emoji hat genau eine Bedeutung und wird nur dafür benutzt.
 | `nx_ban` | Sperre ausgesprochen | Mod-Log |
 | `nx_unban` | Sperre aufgehoben | Mod-Log |
 | `nx_arrow` | Aufzählungszeichen | #faq, #regeln, #fehlercodes |
+| `nx_nexus` | Die Marke selbst (rotes N) | Thema von #willkommen, Design-Seite |
+| `nx_announce` | Ankündigung | Thema von #ankündigungen |
+| `nx_cart` | Lizenz kaufen | Knopf „Lizenz kaufen", Kaufschritte |
+| `nx_clock` | Laufzeit (befristet) | Laufzeiten 1 Tag bis 1 Monat |
+| `nx_lifetime` | Laufzeit unbegrenzt | Lifetime |
+| `nx_shield` | Geprüft, Integrität | Prüfsumme, Sicherheitshinweise |
+| `nx_new` | Neu im Release | #changelog „Neu" |
+| `nx_fix` | Behoben, Wartung | #changelog „Behoben", Status „Wartung" |
+| `nx_bell` | Benachrichtigung (Ping-Rolle) | Onboarding, Rollenwahl |
+| `nx_lock` | Privat, schließen | Knopf „Ticket schließen" |
+
+Die zehn letzten kamen mit dem Redesign 2026-12 dazu (`discord/design/`), zusammen 36 von 50 Plätzen.
+`setup.mjs` kennt sie noch nicht (`EMOJI_NAMES` in `discord/setup/lib.mjs`).
 
 Aufzählungen: `nx_arrow` als Zeichen, Zustands-Emojis nur dort, wo ein Zustand gemeint ist.
 In einer Liste höchstens ein Emoji pro Zeile.
@@ -140,8 +154,10 @@ Die Rechte werden aus den Rollen berechnet, Kanal-Überschreibungen sieht der Pl
 | `server/icon.png` | 512×512 | – | – |
 | `server/banner.png` | 960×540 | – | Boost-Stufe 2 |
 | `server/splash.png` | 1920×1080 | – | Boost-Stufe 1 (Einladungs-Hintergrund) |
-| `roles/role_admin.png` (Krone), `role_team.png` (Schild), `role_tester.png` (Flasche) | 64×64 | 256 KB | Boost-Stufe 2 |
-| `emoji/nx_*.png` (26) | 128×128 | 256 KB | 50 statische Plätze ohne Boost |
+| `roles/role_admin.png` (Krone), `role_team.png` (Schild), `role_kunde.png` (Stein), `role_tester.png` (Flasche) | 128×128, gefüllte Embleme | 256 KB | Boost-Stufe 2 |
+| `emoji/nx_*.png` (36) | 128×128 | 256 KB | 50 statische Plätze ohne Boost |
+| `brand/footer.png`, `brand/thumb.png` | 128×128, 256×256 | 512 KB (eigene Grenze) | Footer-Icon und Thumbnail der Embeds |
+| `headers/*.png` (8) | 1200×300 | 512 KB (eigene Grenze) | Kopfbild über jedem angehefteten Beitrag, Sichtbereich wird wie beim Banner geprüft |
 | `stickers/*.png` (5) | 320×320 | 512 KB | 5 Plätze ohne Boost |
 
 Sticker-Tags (Pflichtfeld beim Hochladen): `logo` → 🔴, `laeuft` → ✅, `karte_fehlt` → ❌, `update` → 🔄, `support` → 🎧.
