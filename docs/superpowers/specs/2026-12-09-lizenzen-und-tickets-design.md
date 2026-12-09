@@ -171,6 +171,9 @@ für die 30-Tage-Grenze.
 **`POST /licence/redeem`** (Launcher): Bearer-Sitzung, `X-HWID`, Body `{ key }`.
 - Formatprüfung; normalisieren; Hash nachschlagen.
 - Unbekannt oder bereits eingelöst → `E_LICENCE_INVALID`. Gesperrt → `E_LICENCE_REVOKED`.
+  Ausnahme: Hat dasselbe Konto den Schlüssel schon eingelöst und ist die Lizenz nicht gesperrt und an
+  dieses Gerät gebunden, antwortet der Worker wie beim ersten Einlösen mit der aktuellen Lizenz und
+  schreibt nichts. So ist ein Wiederholen nach Zeitüberschreitung kein Fehlversuch.
 - Lizenz des Kontos gesperrt → `E_LICENCE_REVOKED`. Fremdes Gerät gebunden → `E_HWID_MISMATCH`.
 - Einlösen und Lizenz schreiben in **einer** D1-Batch-Transaktion mit
   `UPDATE licence_keys SET redeemed_by=… WHERE key_hash=? AND redeemed_by IS NULL AND revoked_at IS NULL`.
@@ -197,6 +200,8 @@ Der Knopf „Ticket öffnen“ in #tickets fragt zuerst die Art ab: eine ephemer
 „Lizenz kaufen“ und „Support“ (Entscheidung des Betreibers). Aus dem Launcher ist die Art immer `lizenz`.
 
 1. Hat der Nutzer schon ein offenes Ticket dieser Art: ephemer den Link darauf zeigen, nichts anlegen.
+   Ist dessen Thread gelöscht, für den Bot nicht erreichbar (4xx außer 401 und 429) oder von Hand
+   gesperrt, wird das Ticket geschlossen und ein neues angelegt.
 2. Private Thread in `TICKET_CHANNEL_ID` anlegen (`type 12`, `invitable: false`), Name
    `lizenz-<username>` bzw. `support-<username>`.
 3. Den Nutzer hinzufügen (`PUT /channels/{thread}/thread-members/{user}`).
@@ -208,7 +213,8 @@ Der Knopf „Ticket öffnen“ in #tickets fragt zuerst die Art ab: eine ephemer
 5. Datensatz in `tickets`.
 
 „Ticket schließen“ dürfen der Ticket-Inhaber, Team und Admin. Der Thread wird archiviert und gesperrt,
-`closed_at` wird gesetzt.
+`closed_at` wird gesetzt. Ist der Thread schon archiviert (nach 7 Tagen ohne Nachricht), wird er dafür
+zuerst entarchiviert.
 
 Die Nachricht mit dem Knopf „Ticket öffnen“ in #tickets setzt das vorhandene Setup-Skript
 `discord/setup/setup.mjs` als weiteren Post (Marker, Journal und Rücknahme wie bei #faq).

@@ -86,7 +86,12 @@ export async function openTicket(
   return INTERNAL;
 }
 
-// The open ticket's link, or 'gone' after closing its record when its thread no longer exists.
+// The open ticket's link, or 'gone' after closing its record when its thread can no longer serve
+// the user: deleted (404), out of the bot's reach (other 4xx except 401 and 429, e.g. 403), or
+// locked by hand. An archived but unlocked thread is still handed out; a new message unarchives it.
+// Failures not about this thread (5xx, 429, 401, network) answer E_INTERNAL and keep the ticket:
+// they block creating a new thread just as well, so replacing it would only orphan the old one,
+// and the next request after Discord recovers hands it out again. So no failure loops forever.
 async function reuse(env: Env, open: OpenRow, now: number): Promise<OpenResult | 'gone'> {
   if (open.thread_id === null) {
     if (open.created_at < now - STALE_S) {
@@ -99,18 +104,23 @@ async function reuse(env: Env, open: OpenRow, now: number): Promise<OpenResult |
     return threadId ? { ok: true, url: ticketUrl(env, threadId), created: false } : INTERNAL;
   }
 
-  let status: number;
+  let res: { status: number; json: unknown };
   try {
-    status = (await bot(env, 'GET', `/channels/${open.thread_id}`)).status;
+    res = await bot(env, 'GET', `/channels/${open.thread_id}`);
   } catch (err) {
     console.error(`ticket: thread check failed (${errorName(err)})`);
     return INTERNAL;
   }
-  if (status === 404) {
+  const { status } = res;
+  const locked = isOk(status)
+    && (res.json as { thread_metadata?: { locked?: unknown } } | null)?.thread_metadata?.locked === true;
+  const unreachable = status >= 400 && status < 500 && status !== 401 && status !== 429;   // 404 included
+  if (unreachable || locked) {
+    if (unreachable && status !== 404) console.error(`ticket: thread unreachable (${status}), replacing it`);
     await env.DB.prepare('UPDATE tickets SET closed_at = ? WHERE id = ? AND closed_at IS NULL').bind(now, open.id).run();
     return 'gone';
   }
-  if (status !== 200) {
+  if (!isOk(status)) {
     console.error(`ticket: thread check failed (${status})`);
     return INTERNAL;
   }
@@ -211,7 +221,9 @@ function firstMessage(env: Env, kind: TicketKind, discordId: string) {
 // ---- close -----------------------------------------------------------------------------------
 
 // Owner, Team and Admin may close. Archive and lock first, then the record: a failed archive throws
-// and leaves the ticket open, so a new click can try again.
+// and leaves the ticket open, so a new click can try again. Discord modifies an archived thread
+// (auto-archived after 7 idle days) only in a request that sets archived: false, so on a 400 the
+// thread is unarchived first and then archived and locked.
 export async function closeTicket(
   env: Env,
   opts: { threadId: string; actorId: string; actorRoles: string[]; now: number },
@@ -223,7 +235,12 @@ export async function closeTicket(
   const staff = [env.TEAM_ROLE_ID, env.ADMIN_ROLE_ID].some(r => !!r && opts.actorRoles.includes(r));
   if (opts.actorId !== ticket.discord_id && !staff) return 'forbidden';
 
-  const res = await bot(env, 'PATCH', `/channels/${opts.threadId}`, { archived: true, locked: true });
+  const path = `/channels/${opts.threadId}`;
+  let res = await bot(env, 'PATCH', path, { archived: true, locked: true });
+  if (res.status === 400) {
+    res = await bot(env, 'PATCH', path, { archived: false });
+    if (isOk(res.status)) res = await bot(env, 'PATCH', path, { archived: true, locked: true });
+  }
   // 404: the thread is already gone; the record is closed all the same.
   if (!isOk(res.status) && res.status !== 404) throw new DiscordStatus(res.status);
 

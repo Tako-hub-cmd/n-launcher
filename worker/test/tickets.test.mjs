@@ -177,17 +177,88 @@ test('deleted thread is replaced', async () => {
   } finally { d.restore(); }
 });
 
-test('existence check failing with another status -> E_INTERNAL, ticket kept', async () => {
+test('existence check failing for a reason not about the thread (5xx, 429, 401, network) -> E_INTERNAL, ticket kept', async () => {
   const t = await setup();
-  const d = fakeDiscord((method) => (method === 'GET' ? { status: 503, json: {} } : undefined));
+  let fail = null;
+  const d = fakeDiscord((method) => {
+    if (method !== 'GET' || !fail) return undefined;
+    if (fail === 'network') throw new TypeError('network down');
+    return { status: fail, json: {} };
+  });
   const log = captureErrors();
   try {
     await t.open();
-    assert.deepEqual(await t.open(), { ok: false, code: 'E_INTERNAL' });
+    for (const f of [503, 429, 401, 'network']) {
+      fail = f;
+      assert.deepEqual(await t.open(), { ok: false, code: 'E_INTERNAL' }, String(f));
+    }
     assert.equal(d.threadCalls().length, 1);
     assert.equal((await t.openRows()).length, 1);
-    assert.deepEqual(log.restore(), ['ticket: thread check failed (503)']);
+    // Once Discord answers again, the same ticket is handed out.
+    fail = null;
+    assert.deepEqual(await t.open(), { ok: true, url: url('thr-1'), created: false });
+    assert.deepEqual(log.restore(), [
+      'ticket: thread check failed (503)',
+      'ticket: thread check failed (429)',
+      'ticket: thread check failed (401)',
+      'ticket: thread check failed (TypeError)',
+    ]);
   } finally { log.restore(); d.restore(); }
+});
+
+test('existence check: 403 (bot cannot reach the thread) closes the ticket and creates a new one', async () => {
+  const t = await setup();
+  const d = fakeDiscord((method, path) =>
+    (method === 'GET' && path === '/channels/thr-1' ? { status: 403, json: { code: 50001 } } : undefined));
+  const log = captureErrors();
+  try {
+    await t.open();
+    const later = t.nowS + 60;
+    assert.deepEqual(await t.open({ now: later }), { ok: true, url: url('thr-2'), created: true });
+    const [old, fresh] = await t.rows();
+    assert.equal(old.closed_at, later);
+    assert.equal(fresh.closed_at, null);
+    // Next time the new thread is checked and handed out; nothing loops.
+    assert.deepEqual(await t.open({ now: later + 1 }), { ok: true, url: url('thr-2'), created: false });
+    assert.deepEqual(log.restore(), ['ticket: thread unreachable (403), replacing it']);
+  } finally { log.restore(); d.restore(); }
+});
+
+test('locked thread (locked by hand) is not handed out: ticket closed, new thread created', async () => {
+  const t = await setup();
+  let locked = false;
+  const d = fakeDiscord((method, path) => (locked && method === 'GET' && path === '/channels/thr-1'
+    ? { status: 200, json: { id: 'thr-1', type: 12, thread_metadata: { archived: true, locked: true } } }
+    : undefined));
+  try {
+    await t.open();
+    locked = true;
+    const later = t.nowS + 60;
+    assert.deepEqual(await t.open({ now: later }), { ok: true, url: url('thr-2'), created: true });
+    const [old, fresh] = await t.rows();
+    assert.equal(old.thread_id, 'thr-1');
+    assert.equal(old.closed_at, later);
+    assert.equal(fresh.thread_id, 'thr-2');
+    assert.equal(fresh.closed_at, null);
+    assert.deepEqual(d.calls.slice(3).map(c => `${c.method} ${c.path}`), [
+      'GET /channels/thr-1',
+      'POST /channels/tickets-chan/threads',
+      `PUT /channels/thr-2/thread-members/${BUYER}`,
+      'POST /channels/thr-2/messages',
+    ]);
+  } finally { d.restore(); }
+});
+
+test('archived but unlocked thread is still handed out (a new message unarchives it)', async () => {
+  const t = await setup();
+  const d = fakeDiscord((method, path) => (method === 'GET' && path === '/channels/thr-1'
+    ? { status: 200, json: { id: 'thr-1', type: 12, thread_metadata: { archived: true, locked: false } } }
+    : undefined));
+  try {
+    await t.open();
+    assert.deepEqual(await t.open(), { ok: true, url: url('thr-1'), created: false });
+    assert.equal(d.threadCalls().length, 1);
+  } finally { d.restore(); }
 });
 
 test('stale half-created ticket (no thread after 60 s) is closed and replaced', async () => {
@@ -327,6 +398,67 @@ test('close: unknown thread -> unknown; archive failure throws and leaves the ti
     assert.equal(await t.close({ threadId: 'thr-9' }), 'unknown');
     await t.open();
     fail = true;
+    await assert.rejects(t.close());
+    assert.equal((await t.openRows()).length, 1);
+    assert.equal((await t.audit('ticket_close')).length, 0);
+  } finally { d.restore(); }
+});
+
+// Discord refuses to modify an archived thread unless the same request sets archived: false.
+function archivedThread() {
+  const state = { archived: true, locked: false };
+  return {
+    state,
+    override(method, path, body) {
+      if (method !== 'PATCH' || path !== '/channels/thr-1') return undefined;
+      if (state.archived && body.archived !== false) return { status: 400, json: { code: 50083, message: 'Thread is archived' } };
+      Object.assign(state, body);
+      return { status: 200, json: { id: 'thr-1', type: 12, thread_metadata: { ...state } } };
+    },
+  };
+}
+
+test('close: archived thread (7 days idle) is unarchived first, then archived and locked', async () => {
+  const t = await setup();
+  const thread = archivedThread();
+  const d = fakeDiscord((...a) => thread.override(...a));
+  try {
+    await t.open();
+    assert.equal(await t.close(), 'closed');
+    assert.deepEqual(d.calls.filter(c => c.method === 'PATCH').map(c => c.body), [
+      { archived: true, locked: true },
+      { archived: false },
+      { archived: true, locked: true },
+    ]);
+    assert.deepEqual(thread.state, { archived: true, locked: true });
+    assert.equal((await t.openRows()).length, 0);
+    assert.equal((await t.audit('ticket_close')).length, 1);
+  } finally { d.restore(); }
+});
+
+test('close: archived thread deleted meanwhile (404 on unarchive) -> record closed', async () => {
+  const t = await setup();
+  const thread = archivedThread();
+  const d = fakeDiscord((method, path, body) => {
+    if (method === 'PATCH' && body?.archived === false) return { status: 404, json: { code: 10003 } };
+    return thread.override(method, path, body);
+  });
+  try {
+    await t.open();
+    assert.equal(await t.close(), 'closed');
+    assert.equal((await t.openRows()).length, 0);
+  } finally { d.restore(); }
+});
+
+test('close: unarchive refused -> throws, ticket stays open', async () => {
+  const t = await setup();
+  const thread = archivedThread();
+  const d = fakeDiscord((method, path, body) => {
+    if (method === 'PATCH' && body?.archived === false) return { status: 403, json: { code: 50013 } };
+    return thread.override(method, path, body);
+  });
+  try {
+    await t.open();
     await assert.rejects(t.close());
     assert.equal((await t.openRows()).length, 1);
     assert.equal((await t.audit('ticket_close')).length, 0);
