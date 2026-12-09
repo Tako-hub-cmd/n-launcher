@@ -129,7 +129,7 @@
       "checks": ["platform", "dll", "ftdi", "leechcore", "fpga", "firmware"],
       "onCheck": "$PreflightCheck",
       "result_ok": "void",
-      "result_error": ["E_FPGA_INIT", "E_DMA_NOT_FOUND", "E_TIMEOUT"]
+      "result_error": ["E_FPGA_INIT", "E_DMA_NOT_FOUND", "E_TIMEOUT", "E_FW_MISMATCH", "E_FW_FLASH"]
     },
     "download": {
       "description": "Download and verify payload. Cancelled via AbortSignal.",
@@ -162,10 +162,12 @@
     "E_FPGA_INIT":       { "message": "FPGA konnte nicht initialisiert werden.",        "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.",   "inline": false, "retryable": true  },
     "E_CHECKSUM":        { "message": "Download-Prüfsumme ungültig.",                   "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                   "inline": false, "retryable": false },
     "E_INTEGRITY":       { "message": "Datei-Integrität verletzt.",                     "recommendation": "Installiere die Anwendung neu.",                                    "inline": false, "retryable": false },
-    "E_TIMEOUT":         { "message": "Zeitüberschreitung.",                            "recommendation": "Prüfe deine Internetverbindung.",                                   "inline": false, "retryable": false }
+    "E_TIMEOUT":         { "message": "Zeitüberschreitung.",                            "recommendation": "Prüfe deine Internetverbindung.",                                   "inline": false, "retryable": true  },
+    "E_FW_MISMATCH":     { "message": "Firmware-Version stimmt nicht überein.",         "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": false },
+    "E_FW_FLASH":        { "message": "Firmware-Flash fehlgeschlagen.",                 "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": true  }
   },
 
-  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT"],
+  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_FW_FLASH"],
   "inline_license_errors": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
 
   "types": {

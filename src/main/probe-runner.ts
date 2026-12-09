@@ -244,7 +244,7 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
     if (!confirmed) {
       onCheck(failing('firmware', LABELS.firmware,
         `Firmware-Update abgelehnt. Version ${currentVersion} ist veraltet.`));
-      return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Firmware-Update erforderlich. Bitte bestätige das Update.' } };
+      return { ok: false, error: { code: 'E_FW_MISMATCH', message: 'Firmware-Update erforderlich. Bitte bestätige das Update.' } };
     }
 
     // Write version string + copy current binary BEFORE any writes to the device.
@@ -252,7 +252,7 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
       writeBackup(backupDir, currentVersion, buildDir);
     } catch {
       onCheck(failing('firmware', LABELS.firmware, 'Firmware-Backup konnte nicht geschrieben werden.'));
-      return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Firmware-Backup fehlgeschlagen. Flash abgebrochen.' } };
+      return { ok: false, error: { code: 'E_FW_FLASH', message: 'Firmware-Backup fehlgeschlagen. Flash abgebrochen.' } };
     }
 
     onCheck({ id: 'firmware', label: LABELS.firmware,
@@ -263,20 +263,36 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
       onCheck({ id: 'firmware', label: LABELS.firmware,
         detail: 'Flash fehlgeschlagen. Rollback auf Backup-Version…', status: 'running' });
 
-      // Rollback: use the binary we copied to backupDir, not a lookup by version string.
       const backupBinPath = path.join(backupDir, 'firmware-backup.bin');
       const backupVersion = readBackupVersion(backupDir);
       if (fs.existsSync(backupBinPath)) {
-        await probe.flash(backupBinPath);
+        const rollbackResult = await probe.flash(backupBinPath);
+        if (!rollbackResult.ok) {
+          onCheck(failing('firmware', LABELS.firmware,
+            'Flash fehlgeschlagen. Rollback ebenfalls fehlgeschlagen — Gerät ggf. unbrauchbar.'));
+          return { ok: false, error: { code: 'E_FW_FLASH',
+            message: 'Firmware-Flash fehlgeschlagen und Rollback nicht möglich. Trenne das Gerät und wende dich an den Support.' } };
+        }
       }
 
       onCheck(failing('firmware', LABELS.firmware,
         `Firmware-Flash fehlgeschlagen. Rollback auf ${backupVersion ?? 'Backup'} ausgeführt.`));
-      return flashResult;
+      return { ok: false, error: { code: 'E_FW_FLASH',
+        message: `Firmware-Flash fehlgeschlagen. ${backupVersion ? `Rollback auf v${backupVersion} ausgeführt.` : 'Rollback ausgeführt.'}` } };
+    }
+
+    // Flash succeeded — re-read version to confirm device reports expected firmware.
+    const verifyResult = await probe.firmwareVersion();
+    if (!verifyResult.ok || verifyResult.value.version !== latestFirmwareVersion) {
+      const actual = verifyResult.ok ? verifyResult.value.version : '?';
+      onCheck(failing('firmware', LABELS.firmware,
+        `Flash beendet, Firmware-Version stimmt nicht (erwartet: ${latestFirmwareVersion}, tatsächlich: ${actual}).`));
+      return { ok: false, error: { code: 'E_FW_MISMATCH',
+        message: `Firmware-Version nach Flash stimmt nicht überein (${actual} statt ${latestFirmwareVersion}).` } };
     }
 
     onCheck(passing('firmware', LABELS.firmware,
-      `Firmware ${latestFirmwareVersion} — erfolgreich aktualisiert`));
+      `Firmware ${latestFirmwareVersion} — erfolgreich aktualisiert (verifiziert)`));
   } else {
     onCheck(passing('firmware', LABELS.firmware, '— übersprungen'));
   }

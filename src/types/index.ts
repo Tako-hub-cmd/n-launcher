@@ -112,7 +112,7 @@ export interface LauncherService {
   login(onStatus: (text: string) => void): Promise<Result<{ user: string }>>;
   checkGuild(): Promise<Result<{ isMember: boolean; inviteUrl: string }>>;
   redeem(key: string, hwid: string): Promise<Result<{ expiresInDays: number }>>;
-  preflight(onCheck: (check: PreflightCheck) => void): Promise<Result<void>>;
+  preflight(onCheck: (check: PreflightCheck) => void, resumeFrom?: CheckId): Promise<Result<void>>;
   download(onProgress: (p: DownloadProgress) => void, signal: AbortSignal): Promise<Result<void>>;
   launch(): Promise<Result<void>>;
 }

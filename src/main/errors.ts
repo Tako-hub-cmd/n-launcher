@@ -23,6 +23,9 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_INTEGRITY:       { message: 'Datei-Integrität verletzt.',                     recommendation: 'Installiere die Anwendung neu.' },
   E_TIMEOUT:         { message: 'Zeitüberschreitung.',                            recommendation: 'Prüfe deine Internetverbindung.' },
   E_NOT_IMPLEMENTED: { message: 'Funktion noch nicht implementiert.',              recommendation: 'Diese Funktion ist in der aktuellen Version noch nicht verfügbar.' },
+  E_BUSY:            { message: 'Eine Prüfung läuft bereits.',                   recommendation: 'Bitte warten und dann erneut versuchen.' },
+  E_FW_MISMATCH:     { message: 'Firmware-Version stimmt nicht überein.',         recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
+  E_FW_FLASH:        { message: 'Firmware-Flash fehlgeschlagen.',                  recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
 };
 
 /** Returns the table entry for a code, or a generic fallback. */

@@ -1,4 +1,4 @@
-import type { AppState, LauncherService, PreflightCheck, ScenarioName, ScreenName, ServiceError } from '../types';
+import type { AppState, CheckId, LauncherService, PreflightCheck, ScenarioName, ScreenName, ServiceError } from '../types';
 import { emptyDownload, INLINE_LICENSE_ERRORS, LICENSE_PATTERN, pendingChecks, RETRYABLE_ERRORS } from '../types';
 import { computeHwid } from './hardware';
 
@@ -46,6 +46,7 @@ export class Flow {
   private guildPollTimer: ReturnType<typeof setTimeout> | null = null;
   private onErrorRetry: (() => void) | null = null;
   private onErrorBack: (() => void) | null = null;
+  private lastFailedCheckId: CheckId | undefined = undefined;
 
   constructor(
     private readonly service: LauncherService,
@@ -235,10 +236,10 @@ export class Flow {
 
   retryPreflight(): void {
     if (this.state.screen !== 'preflight' || this.state.busy) return;
-    void this.runPreflight();
+    void this.runPreflight(this.lastFailedCheckId);
   }
 
-  private async runPreflight(): Promise<void> {
+  private async runPreflight(resumeFrom?: CheckId): Promise<void> {
     const t = this.cancel();
     const checks = pendingChecks();
     this.set({ busy: true, screen: 'preflight', preflight: { text: 'Dein System wird geprüft…', checks, failed: false } });
@@ -247,15 +248,18 @@ export class Flow {
       const next = this.state.preflight.checks.map(x => (x.id === c.id ? c : x));
       const text = c.status === 'running' ? `Prüfe ${c.label}…` : this.state.preflight.text;
       this.set({ preflight: { ...this.state.preflight, checks: next, text } });
-    });
+    }, resumeFrom);
     if (!this.alive(t)) return;
     if (!r.ok) {
+      const failedCheck = this.state.preflight.checks.find(c => c.status === 'fail');
+      this.lastFailedCheckId = failedCheck?.id;
       this.set({
         busy: false,
         preflight: { ...this.state.preflight, failed: true, text: `${r.error.code} · ${r.error.message}` },
       });
       return;
     }
+    this.lastFailedCheckId = undefined;
     this.set({ busy: false, preflight: { ...this.state.preflight, text: 'Alle sechs Prüfungen bestanden.' } });
     setTimeout(() => {
       if (this.alive(t)) void this.runDownload();
@@ -279,6 +283,9 @@ export class Flow {
         this.set({ download: { ...p, text } });
       }, abort.signal);
     } catch {
+      if (!this.alive(t)) return; // navigated away — expected abort
+      this.set({ busy: false });
+      this.showError(E_TIMEOUT, () => void this.runDownload(), () => void this.runPreflight());
       return;
     }
     if (!this.alive(t)) return;
