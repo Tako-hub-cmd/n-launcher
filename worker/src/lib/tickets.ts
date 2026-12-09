@@ -35,12 +35,15 @@ export function ticketUrl(env: Env, threadId: string): string {
   return `https://discord.com/channels/${env.GUILD_ID}/${threadId}`;
 }
 
-// '<kind>-<username>', lowercase, only [a-z0-9-], at most 100 characters; '<kind>-<discordId>' when
-// nothing of the username is left.
+// Thread name prefix per kind, in English (the stored kind value 'lizenz' stays unchanged).
+const THREAD_PREFIX: Record<TicketKind, string> = { lizenz: 'license', support: 'support' };
+
+// '<prefix>-<username>', lowercase, only [a-z0-9-], at most 100 characters; '<prefix>-<discordId>'
+// when nothing of the username is left.
 export function threadName(kind: TicketKind, username: string, discordId: string): string {
   const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
   const user = clean(username);
-  return clean(`${kind}-${user || discordId}`.slice(0, NAME_MAX));
+  return clean(`${THREAD_PREFIX[kind]}-${user || discordId}`.slice(0, NAME_MAX));
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -190,13 +193,13 @@ function errorName(err: unknown): string {
 
 const KIND_TEXT: Record<TicketKind, { title: string; ask: string }> = {
   lizenz: {
-    title: 'Lizenz kaufen',
-    ask: `Nenne die gewünschte Laufzeit: ${Object.values(TIERS).map(t => t.label).join(', ')}. ` +
-      'Den Schlüssel bekommst du hier im Ticket und löst ihn im Launcher ein.',
+    title: 'Buy a license',
+    ask: `Which duration would you like? ${Object.values(TIERS).map(t => t.label).join(', ')}. ` +
+      "You'll get your key right here in this ticket and redeem it in the launcher.",
   },
   support: {
     title: 'Support',
-    ask: 'Nenne den Fehlercode und hänge das Log an. Tokens und Hardware-ID sind im Log geschwärzt.',
+    ask: 'Please share the error code and attach your log. Tokens and the hardware ID are already redacted in the log.',
   },
 };
 
@@ -206,14 +209,14 @@ function firstMessage(env: Env, kind: TicketKind, discordId: string) {
   return {
     content: [
       roles.map(r => `<@&${r}>`).join(' '),
-      `**${text.title}** für <@${discordId}>`,
+      `**${text.title}** for <@${discordId}>`,
       text.ask,
-      'Ist alles geklärt, schließt der Knopf unten das Ticket.',
+      'Once everything is sorted, the button below closes the ticket.',
     ].join('\n'),
     allowed_mentions: { roles, users: [discordId] },
     components: [{
       type: 1,
-      components: [{ type: 2, style: 4, label: 'Ticket schließen', custom_id: CLOSE_BUTTON_ID }],
+      components: [{ type: 2, style: 4, label: 'Close ticket', custom_id: CLOSE_BUTTON_ID }],
     }],
   };
 }

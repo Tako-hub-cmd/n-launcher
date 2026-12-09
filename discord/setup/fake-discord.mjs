@@ -117,7 +117,16 @@ export function fakeDiscord({ guild = {}, roles, channels = [], botPermissions =
     if (path === `${g}/emojis` && method === 'GET') return json(s.emojis);
     if (path === `${g}/emojis` && method === 'POST') { const e = { id: id(), name: body.name, animated: false }; s.emojis.push(e); return json(e); }
     if (path === `${g}/stickers` && method === 'GET') return json(s.stickers);
-    if (path === `${g}/stickers` && method === 'POST') { const e = { id: id(), name: form.get('name') }; s.stickers.push(e); return json(e); }
+    if (path === `${g}/stickers` && method === 'POST') {
+      const e = { id: id(), name: form.get('name'), description: form.get('description'), tags: form.get('tags') };
+      s.stickers.push(e); return json(e);
+    }
+    if ((m = path.match(/^\/guilds\/\d+\/stickers\/(\d+)$/)) && method === 'PATCH') {
+      const st = s.stickers.find((x) => x.id === m[1]);
+      if (!st) return json({ message: 'Unknown Sticker' }, 404);
+      for (const k of ['name', 'description', 'tags']) if (k in body) st[k] = body[k];
+      return json(st);
+    }
     if ((m = path.match(/^\/guilds\/\d+\/(emojis|stickers)\/(\d+)$/)) && method === 'DELETE') {
       s[m[1]] = s[m[1]].filter((x) => x.id !== m[2]); return json(null, 204);
     }

@@ -27,7 +27,7 @@ const roleColor = (name) => ROLES.find((r) => r.name === name)?.color ?? null;
 
 // Placeholders become markers first, so HTML escaping and markdown cannot touch them.
 const MK = (kind, value) => `\u0001${kind}${value}\u0002`;
-const EXAMPLE_VARS = { user: MK('U', 'Max'), thread: MK('T', 'lizenz-max'), note: 'Ticket lizenz-max', expires: String(NOW + 23 * 86400), redeemed: String(NOW - 7 * 86400), now_iso: new Date(NOW * 1000).toISOString() };
+const EXAMPLE_VARS = { user: MK('U', 'Max'), thread: MK('T', 'license-max'), note: 'Ticket license-max', expires: String(NOW + 23 * 86400), redeemed: String(NOW - 7 * 86400), now_iso: new Date(NOW * 1000).toISOString() };
 const markerCtx = {
   emoji: (n) => MK('E', n),
   channel: (k) => MK('C', k),
@@ -37,13 +37,13 @@ const markerCtx = {
   var: (n) => EXAMPLE_VARS[n] ?? (n.startsWith('price_') ? MK('P', n.slice(6)) : MK('V', n)),
 };
 
-const fmtDate = (t) => new Date(t * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Berlin' });
-const fmtTime = (t) => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+const fmtDate = (t) => new Date(t * 1000).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Berlin' });
+const fmtTime = (t) => new Date(t * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'Europe/Berlin' });
 function fmtRel(t) {
   const d = t - NOW, a = Math.abs(d);
-  const [n, u] = a < 3600 ? [Math.round(a / 60), 'Minute'] : a < 86400 ? [Math.round(a / 3600), 'Stunde'] : [Math.round(a / 86400), 'Tag'];
-  const unit = n === 1 ? u : u === 'Tag' ? (d < 0 ? 'Tagen' : 'Tagen') : `${u}n`;
-  return d < 0 ? `vor ${n} ${unit}` : `in ${n} ${unit}`;
+  const [n, u] = a < 3600 ? [Math.round(a / 60), 'minute'] : a < 86400 ? [Math.round(a / 3600), 'hour'] : [Math.round(a / 86400), 'day'];
+  const unit = n === 1 ? u : `${u}s`;
+  return d < 0 ? `${n} ${unit} ago` : `in ${n} ${unit}`;
 }
 const TS = { D: fmtDate, t: fmtTime, R: fmtRel };
 
@@ -55,7 +55,7 @@ function unmark(html) {
     if (k === 'R') { const c = roleColor(v); return `<span class="mention role"${c ? ` style="--rc:${c}"` : ''}>@${esc(v)}</span>`; }
     if (k === 'U') return `<span class="mention">@${esc(v)}</span>`;
     if (k === 'T') return `<span class="mention">${chanIcon({ type: 'thread' }, 'mi')}${esc(v)}</span>`;
-    if (k === 'P') return `<span class="ph" title="Platzhalter: Preis eintragen">Preis ${esc(tierLabel(v))}</span>`;
+    if (k === 'P') return `<span class="ph" title="Platzhalter: Preis eintragen">Price ${esc(tierLabel(v))}</span>`;
     return `<span class="ph">${esc(v)}</span>`;
   });
 }
@@ -96,7 +96,7 @@ function button(b) {
 }
 
 function embed(em) {
-  const timestamp = em.timestamp ? ` • Heute um ${fmtTime(NOW)}` : '';
+  const timestamp = em.timestamp ? ` • Today at ${fmtTime(NOW)}` : '';
   const fields = (em.fields ?? []).map((f) => `<div class="field${f.inline ? ' inline' : ''}"><div class="fn">${md(f.name)}</div><div class="fv">${md(f.value)}</div></div>`).join('');
   return `<div class="embed${em.thumbnail ? ' has-thumb' : ''}" style="--bar:${hex(em.color)}">
     ${em.author ? `<div class="author"><img src="${em.author.icon_url}" alt="">${esc(em.author.name)}</div>` : ''}
@@ -114,13 +114,13 @@ const PEOPLE = {
   Betreiber: { role: 'Admin', initials: 'B' },
   Mika: { role: 'Team', initials: 'M' },
   Sven: { role: 'Team', initials: 'S' },
-  Lena: { role: 'Kunde', initials: 'L' },
-  Jonas: { role: 'Kunde', initials: 'J' },
-  Ayla: { role: 'Kunde', initials: 'A' },
-  Max: { role: null, initials: 'M' },
-  Tom: { role: null, initials: 'T' },
+  Lena: { role: 'Customer', initials: 'L' },
+  Jonas: { role: 'Customer', initials: 'J' },
+  Ayla: { role: 'Customer', initials: 'A' },
+  Max: { role: 'Member', initials: 'M' },
+  Tom: { role: 'Member', initials: 'T' },
 };
-const EMBLEM_OF = { Admin: 'admin', Team: 'team', Kunde: 'kunde', Tester: 'tester' };
+const EMBLEM_OF = { Admin: 'admin', Team: 'team', Customer: 'kunde', Tester: 'tester' };
 
 function avatar(who) {
   if (who === BOT) return `<img class="avatar" src="${BOT.avatar}" alt="">`;
@@ -143,13 +143,13 @@ function message(m, opts) {
     ${opts.note ? `<div class="note"><span class="kind k-${opts.kind}">${esc(opts.kindLabel)}</span>${esc(opts.note)}</div>` : ''}
     ${opts.reply ? `<div class="reply"><span class="rl"></span>${opts.reply}</div>` : ''}
     <div class="mrow">${avatar(who)}<div class="mbody">
-      <div class="mhead">${nameTag(opts.name, who)}<span class="time">${opts.time ?? `Heute um ${fmtTime(NOW - 3600)}`}</span>${opts.pinned ? '<span class="pin" title="angeheftet">📌</span>' : ''}</div>
+      <div class="mhead">${nameTag(opts.name, who)}<span class="time">${opts.time ?? `Today at ${fmtTime(NOW - 3600)}`}</span>${opts.pinned ? '<span class="pin" title="pinned">📌</span>' : ''}</div>
       ${m.content ? `<div class="content">${md(m.content)}</div>` : ''}
       ${opts.text ? `<div class="content">${md(opts.text)}</div>` : ''}
       ${files}
       ${(m.embeds ?? []).map(embed).join('')}
       ${rows}
-      ${opts.ephemeral ? '<div class="ephnote"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Nur du kannst das sehen · <u>Nachricht verwerfen</u></div>' : ''}
+      ${opts.ephemeral ? '<div class="ephnote"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Only you can see this · <u>Dismiss message</u></div>' : ''}
     </div></div>
   </div>`;
 }
@@ -171,41 +171,41 @@ function postMessages(key, extra = {}) {
 // --- views ---------------------------------------------------------------------------------
 
 const userMsg = (name, text, extra = {}) => message({}, { who: PEOPLE[name], name, text, ...extra });
-const usedCmd = (name, cmd) => `<span class="avatar ini xs" style="--ac:${roleColor(PEOPLE[name].role) ?? '#80848E'}">${PEOPLE[name].initials}</span> <strong>${esc(name)}</strong> hat <span class="cmd">${esc(cmd)}</span> benutzt`;
+const usedCmd = (name, cmd) => `<span class="avatar ini xs" style="--ac:${roleColor(PEOPLE[name].role) ?? '#80848E'}">${PEOPLE[name].initials}</span> <strong>${esc(name)}</strong> used <span class="cmd">${esc(cmd)}</span>`;
 
 function emptyState(ch, text) {
-  return `<div class="empty"><div class="eicon">${chanIcon(ch, 'big')}</div><h2>Willkommen in ${esc(ch.name)}!</h2><p>${esc(text)}</p></div>`;
+  return `<div class="empty"><div class="eicon">${chanIcon(ch, 'big')}</div><h2>Welcome to ${esc(ch.name)}!</h2><p>${esc(text)}</p></div>`;
 }
 
 const VIEWS = {
   willkommen: () => postMessages('willkommen'),
   regeln: () => postMessages('regeln'),
-  ankuendigungen: () => postMessages('ankuendigung', { time: `Heute um ${fmtTime(NOW - 600)}` }),
-  status: () => postMessages('status') + postMessages('status-stoerung', { time: `Heute um ${fmtTime(NOW - 3000)}` }),
+  ankuendigungen: () => postMessages('ankuendigung', { time: `Today at ${fmtTime(NOW - 600)}` }),
+  status: () => postMessages('status') + postMessages('status-stoerung', { time: `Today at ${fmtTime(NOW - 3000)}` }),
   download: () => postMessages('download'),
   changelog: () => postMessages('changelog'),
   faq: () => postMessages('faq'),
   fehlercodes: () => postMessages('fehlercodes'),
   tickets: () => postMessages('tickets')
-    + postMessages('ticket-art', { ephemeral: true, reply: usedCmd('Max', 'Ticket öffnen'), time: `Heute um ${fmtTime(NOW - 120)}` })
-    + postMessages('ticket-offen', { ephemeral: true, reply: usedCmd('Max', 'Lizenz kaufen'), time: `Heute um ${fmtTime(NOW - 60)}` }),
-  'thread-lizenz': () => postMessages('ticket-lizenz', { time: `Heute um ${fmtTime(NOW - 110)}` })
-    + userMsg('Max', 'Hi, ich hätte gern 1 Monat.', { time: `Heute um ${fmtTime(NOW - 90)}` })
-    + userMsg('Mika', 'Alles klar, 1 Monat. Die Zahlungsdaten schreibe ich dir gleich hier ins Ticket.', { time: `Heute um ${fmtTime(NOW - 60)}` })
-    + postMessages('ticket-geschlossen', { time: `Heute um ${fmtTime(NOW - 10)}` }),
-  'thread-support': () => postMessages('ticket-support', { time: `Heute um ${fmtTime(NOW - 300)}` })
-    + userMsg('Lena', 'Vorprüfung bricht bei FPGA ab: `E_FPGA_INIT`. Log hängt an.', { time: `Heute um ${fmtTime(NOW - 240)}` }),
-  chat: () => emptyState(CHANNELS.chat, 'Nur für Kunden. Kein Bot-Beitrag: Der Kanal gehört den Mitgliedern. Support läuft weiter über Tickets.'),
-  vorschlaege: () => emptyState(CHANNELS.vorschlaege, 'Forum, nur für Kunden. Ein Beitrag pro Idee; Tags „Eingeplant", „Erledigt", „Abgelehnt" setzt das Team.'),
-  team: () => postMessages('key-erstellt', { ephemeral: true, who: BOT, reply: usedCmd('Betreiber', '/key erstellen'), time: `Heute um ${fmtTime(NOW - 240)}` })
-    + postMessages('lizenz-info', { ephemeral: true, reply: usedCmd('Betreiber', '/lizenz info'), time: `Heute um ${fmtTime(NOW - 180)}` })
-    + postMessages('geraet-kontingent', { ephemeral: true, reply: usedCmd('Betreiber', '/lizenz geraet-zuruecksetzen'), time: `Heute um ${fmtTime(NOW - 120)}` })
-    + postMessages('keine-berechtigung', { ephemeral: true, reply: usedCmd('Mika', '/key erstellen'), time: `Heute um ${fmtTime(NOW - 60)}` }),
-  log: () => emptyState(CHANNELS.log, 'Ziel für AutoMod-Meldungen (Einladungslinks, Erwähnungs-Spam). Später kann der Worker hier Schlüssel-Erzeugung und Gerätewechsel protokollieren, ohne Klartext-Schlüssel.'),
+    + postMessages('ticket-art', { ephemeral: true, reply: usedCmd('Max', 'Open ticket'), time: `Today at ${fmtTime(NOW - 120)}` })
+    + postMessages('ticket-offen', { ephemeral: true, reply: usedCmd('Max', 'Buy license'), time: `Today at ${fmtTime(NOW - 60)}` }),
+  'thread-lizenz': () => postMessages('ticket-lizenz', { time: `Today at ${fmtTime(NOW - 110)}` })
+    + userMsg('Max', 'Hi, I would like 1 month.', { time: `Today at ${fmtTime(NOW - 90)}` })
+    + userMsg('Mika', 'Sure, 1 month. I will post the payment details right here in the ticket.', { time: `Today at ${fmtTime(NOW - 60)}` })
+    + postMessages('ticket-geschlossen', { time: `Today at ${fmtTime(NOW - 10)}` }),
+  'thread-support': () => postMessages('ticket-support', { time: `Today at ${fmtTime(NOW - 300)}` })
+    + userMsg('Lena', 'Pre-check stops at FPGA: `E_FPGA_INIT`. Log attached.', { time: `Today at ${fmtTime(NOW - 240)}` }),
+  chat: () => emptyState(CHANNELS.chat, 'For verified members. No bot post: this channel belongs to the members. Support stays in tickets.'),
+  vorschlaege: () => emptyState(CHANNELS.vorschlaege, 'Forum for verified members. One post per idea; the team sets the tags "Planned", "Done" and "Declined".'),
+  team: () => postMessages('key-erstellt', { ephemeral: true, who: BOT, reply: usedCmd('Betreiber', '/key create'), time: `Today at ${fmtTime(NOW - 240)}` })
+    + postMessages('lizenz-info', { ephemeral: true, reply: usedCmd('Betreiber', '/license info'), time: `Today at ${fmtTime(NOW - 180)}` })
+    + postMessages('geraet-kontingent', { ephemeral: true, reply: usedCmd('Betreiber', '/license reset-device'), time: `Today at ${fmtTime(NOW - 120)}` })
+    + postMessages('keine-berechtigung', { ephemeral: true, reply: usedCmd('Mika', '/key create'), time: `Today at ${fmtTime(NOW - 60)}` }),
+  log: () => emptyState(CHANNELS.log, 'Target for AutoMod alerts (invite links, mention spam). Later the worker can log key creation and device changes here, never plain-text keys.'),
 };
 
-const THREADS = { tickets: [['thread-lizenz', 'lizenz-max'], ['thread-support', 'support-lena']] };
-const THREAD_TITLE = { 'thread-lizenz': 'lizenz-max', 'thread-support': 'support-lena' };
+const THREADS = { tickets: [['thread-lizenz', 'license-max'], ['thread-support', 'support-lena']] };
+const THREAD_TITLE = { 'thread-lizenz': 'license-max', 'thread-support': 'support-lena' };
 
 // --- design system view ------------------------------------------------------------------------
 
@@ -215,9 +215,9 @@ function designView() {
   const emojiGrid = allEmoji.map((n) => `<div class="eg${NEW_EMOJI.has(n) ? ' new' : ''}"><img src="${A}emoji/nx_${n}.png" width="32" height="32" alt=""><img src="${A}emoji/nx_${n}.png" width="22" height="22" alt=""><code>nx_${n}</code></div>`).join('');
   const roleRow = ROLES.map((r) => `<tr><td>${r.icon ? `<img src="${A}${r.icon}" width="16"> <img src="${A}${r.icon}" width="20"> <img src="${A}${r.icon}" width="32">` : '—'}</td>
     <td><span style="color:${r.color ?? '#DBDEE1'};font-weight:600">${esc(r.name)}</span></td><td><code>${r.color ?? 'keine'}</code></td><td>${r.hoist ? 'ja' : 'nein'}</td><td>${esc(r.purpose)}</td></tr>`).join('');
-  const AUD = ['everyone', 'kunde', 'team', 'admin'];
+  const AUD = ['everyone', 'member', 'kunde', 'team', 'admin'];
   const cell = (x) => `<td class="acc a-${x ?? 'none'}">${x ?? '—'}</td>`;
-  const matrix = CATEGORIES.map((c) => `<tr class="cat"><td colspan="6">${esc(c.name)}</td></tr>`
+  const matrix = CATEGORIES.map((c) => `<tr class="cat"><td colspan="7">${esc(c.name)}</td></tr>`
     + c.channels.map((ch) => `<tr><td>${esc(ch.name)}</td><td>${{ text: 'Text', announcement: 'Ankündigung', forum: 'Forum' }[ch.type]}</td>${AUD.map((a) => cell(ch.access[a])).join('')}</tr>`).join('')).join('');
   const headers = Object.keys(HEADERS).map((k) => `<img src="${A}headers/${k}.png" width="300" alt="${k}">`).join('');
   return `<div class="design">
@@ -226,7 +226,7 @@ function designView() {
     <h2>Farben</h2><div class="sws">
       ${sw('Akzent', COLOR.accent, 'Einstieg, Kauf, Ankündigung, Ausfall, Fehlerantwort, Admin')}
       ${sw('Graphit', COLOR.graphite, 'Nachschlagen: Regeln, FAQ, Fehlercodes, Download, Changelog')}
-      ${sw('Weiß', COLOR.white, 'Erfolg, „alles läuft", Kunde')}
+      ${sw('Weiß', COLOR.white, 'Erfolg, „alles läuft", Customer')}
       ${sw('Bernstein', COLOR.amber, 'Störung, Warnung')}
       ${sw('Grau', COLOR.muted, 'Wartung, geschlossen')}
       ${sw('Grund', 0x05060A, 'Bildgrund: Icon, Banner, Kopfbilder')}
@@ -241,7 +241,7 @@ function designView() {
     <div class="imgs"><div><img src="${A}brand/footer.png" width="20" style="border-radius:50%"> <img src="${A}brand/footer.png" width="64" style="border-radius:50%"><p>Footer-Icon (20 px rund)</p></div>
       <div><img src="${A}brand/thumb.png" width="80" style="border-radius:8px"><p>Thumbnail (80 px)</p></div></div>
     <div class="heads">${headers}</div>
-    <h2>Kanäle und Rechte</h2><table class="tbl acc-t"><tr><th>Kanal</th><th>Typ</th><th>@everyone</th><th>Kunde</th><th>Team</th><th>Admin</th></tr>${matrix}</table>
+    <h2>Kanäle und Rechte</h2><table class="tbl acc-t"><tr><th>Kanal</th><th>Typ</th><th>@everyone</th><th>Member</th><th>Customer</th><th>Team</th><th>Admin</th></tr>${matrix}</table>
   </div>`;
 }
 
@@ -249,7 +249,7 @@ function designView() {
 
 function sidebar() {
   const cats = CATEGORIES.map((c) => `<div class="cat"><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>${esc(c.name)}</div>`
-    + c.channels.map((ch) => `<a class="ch" href="#${ch.key}" data-v="${ch.key}">${chanIcon(ch)}<span>${esc(ch.name)}</span>${['team', 'log'].includes(ch.key) || ch.access.everyone == null ? '<svg class="lock" viewBox="0 0 24 24"><rect x="6" y="11" width="12" height="9" rx="2" fill="currentColor"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>' : ''}</a>`
+    + c.channels.map((ch) => `<a class="ch" href="#${ch.key}" data-v="${ch.key}">${chanIcon(ch)}<span>${esc(ch.name)}</span>${['everyone', 'member', 'kunde'].every((a) => ch.access[a] == null) ? '<svg class="lock" viewBox="0 0 24 24"><rect x="6" y="11" width="12" height="9" rx="2" fill="currentColor"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>' : ''}</a>`
       + (THREADS[ch.key] ?? []).map(([v, n]) => `<a class="ch th" href="#${v}" data-v="${v}"><span class="branch"></span><span>${esc(n)}</span></a>`).join('')).join('')).join('');
   return `<nav class="side"><div class="side-in">
     <div class="sbanner"><img src="${A}server/banner.png" alt=""><div class="sname">Nexus<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></div></div>
@@ -259,7 +259,7 @@ function sidebar() {
 }
 
 function memberList() {
-  const groups = [['Admin', ['Betreiber']], ['Team', ['Mika', 'Sven']], ['Kunde', ['Lena', 'Jonas', 'Ayla']], ['Online', ['Nexus', 'Max', 'Tom']]];
+  const groups = [['Admin', ['Betreiber']], ['Team', ['Mika', 'Sven']], ['Customer', ['Lena', 'Jonas', 'Ayla']], ['Online', ['Nexus', 'Max', 'Tom']]];
   return `<aside class="members">${groups.map(([g, list]) => `<div class="mg">${esc(g)} — ${list.length}</div>`
     + list.map((n) => {
       const who = n === 'Nexus' ? BOT : PEOPLE[n];
@@ -276,7 +276,7 @@ function page() {
   const views = Object.entries(VIEWS).map(([k, fn]) => {
     const ch = CHANNELS[k];
     const title = ch ? `${chanIcon(ch)}<b>${esc(ch.name)}</b><span class="div"></span><span class="topic">${topic(ch)}</span>`
-      : `${chanIcon({ type: 'thread' })}<b>${esc(THREAD_TITLE[k])}</b><span class="div"></span><span class="topic">Privater Thread in ${esc(CHANNELS.tickets.name)}. Sichtbar für Ersteller, Team und Admin.</span>`;
+      : `${chanIcon({ type: 'thread' })}<b>${esc(THREAD_TITLE[k])}</b><span class="div"></span><span class="topic">Private thread in ${esc(CHANNELS.tickets.name)}. Visible to its creator, Team and Admin.</span>`;
     return `<section class="view" id="v-${k}"><header class="chead">${title}</header><div class="msgs">${fn()}</div></section>`;
   }).join('') + `<section class="view" id="v-design"><header class="chead"><b>Design-System</b><span class="div"></span><span class="topic">Farben, Bilder, Rollen, Emojis und Rechte im Überblick</span></header><div class="msgs">${designView()}</div></section>`;
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Nexus – Discord-Redesign (Vorschau)</title>

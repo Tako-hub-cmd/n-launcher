@@ -69,7 +69,10 @@ function fakeDiscord() {
       if (s.flaky.lostEmoji === body.name) { s.flaky.lostEmoji = null; return json({ message: 'Bad Gateway' }, 502); }
       return json(e);
     }
-    if (method === 'POST' && path === `/guilds/${GUILD}/stickers`) { const e = { id: id(), name: init.body.get('name') }; s.stickers.push(e); return json(e); }
+    if (method === 'POST' && path === `/guilds/${GUILD}/stickers`) {
+      const e = { id: id(), name: init.body.get('name'), description: init.body.get('description'), tags: init.body.get('tags') };
+      s.stickers.push(e); return json(e);
+    }
     if ((m = path.match(/^\/guilds\/\d+\/(emojis|stickers)\/(\d+)$/)) && method === 'DELETE') {
       s[m[1]] = s[m[1]].filter((x) => x.id !== m[2]); return json(null, 204);
     }

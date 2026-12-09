@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_GUILD_ID, EMOJI_NAMES, STICKERS, ROLE_ICONS, IMAGES, EMOJI_SLOTS, STICKER_SLOTS,
   validateAssets, AssetError, emojiForChannel, resolveChannel, emojiTag, topicWith,
-  slotPlan, auditReason, isRetryableStatus, isIdempotent, createOnce, markChunks, findMarked, readDevVar, parseArgs,
+  slotPlan, stickerPlan, auditReason, isRetryableStatus, isIdempotent, createOnce, markChunks, findMarked, readDevVar, parseArgs,
 } from './lib.mjs';
 import { POSTS, buildPost } from './content.mjs';
 import { emptyJournal, loadJournal, saveJournal, journalIsEmpty } from './journal.mjs';
@@ -314,13 +314,28 @@ function emojiSteps(c, wanted) {
   return (n) => emojiMap.has(n) || (args.cats.has('emojis') && !needExpr && ePlan.create.includes(n));
 }
 
+const STICKER_FIELD = { name: 'Name', description: 'Beschreibung', tags: 'Tags' };
+
 function stickerSteps(c) {
   const { api, guild, stickers, journal, save, step, has, tier } = c;
   const needExpr = has(PERM.MANAGE_GUILD_EXPRESSIONS) || has(PERM.CREATE_GUILD_EXPRESSIONS) ? null : 'Bot fehlt „Ausdrücke erstellen"';
   const stickerLimit = STICKER_SLOTS[tier] ?? STICKER_SLOTS[0];
-  const sPlan = slotPlan(STICKERS.map((s) => s.name), new Set(stickers.map((s) => s.name)), stickers.length, stickerLimit);
-  for (const s of STICKERS) {
-    if (sPlan.exists.includes(s.name)) { step('stickers', `Sticker „${s.name}"`, null, 'existiert schon'); continue; }
+  let slots = stickerLimit - stickers.length;
+  for (const { s, have, jKey, diff } of stickerPlan(stickers, journal)) {
+    if (have) {
+      const rekey = jKey !== null && jKey !== s.name;
+      if (!diff.length && !rekey) { step('stickers', `Sticker „${s.name}"`, null, 'existiert schon'); continue; }
+      const label = have.name !== s.name ? `Sticker „${have.name}" → „${s.name}" umbenennen` : `Sticker „${s.name}" aktualisieren`;
+      step('stickers', label, async () => {
+        if (diff.length) await api('PATCH', `/guilds/${guild.id}/stickers/${have.id}`, { name: s.name, description: s.description, tags: s.tags });
+        if (rekey) { delete journal.stickers[jKey]; journal.stickers[s.name] = have.id; }
+        if (jKey !== null) await save();
+      }, diff.length ? needExpr : null,
+      diff.length ? `ändert: ${diff.map((k) => STICKER_FIELD[k]).join(', ')}; derselbe Sticker, keine Kopie` : 'nur Journal-Eintrag', !diff.length);
+      continue;
+    }
+    const noSlot = slots <= 0;
+    if (!noSlot) slots--;
     step('stickers', `Sticker „${s.name}" hochladen`, async () => {
       const form = () => {
         const f = new FormData();
@@ -336,7 +351,7 @@ function stickerSteps(c) {
       );
       journal.stickers[s.name] = created.id;
       await save();
-    }, needExpr ?? (sPlan.noSlot.includes(s.name) ? `kein freier Platz (${stickers.length}/${stickerLimit})` : null));
+    }, needExpr ?? (noSlot ? `kein freier Platz (${stickers.length}/${stickerLimit})` : null));
   }
 }
 
@@ -527,7 +542,11 @@ function downloadConfig(args, env, version) {
   };
 }
 
-const ROLE_FIELD = { color: 'Farbe', hoist: 'getrennt anzeigen' };
+// Footers of the German posts (before 2026-12-09) whose area changed; without a journal entry a
+// post found by one of them is edited into English instead of posted a second time.
+const OLD_FOOTERS = { willkommen: 'Nexus · Willkommen', regeln: 'Nexus · Regeln', fehlercodes: 'Nexus · Fehlercodes' };
+
+const ROLE_FIELD = { name: 'Name', color: 'Farbe', hoist: 'getrennt anzeigen' };
 const CH_FIELD = { name: 'Name', type: 'Typ', topic: 'Thema', parent_id: 'Kategorie', position: 'Position', permission_overwrites: 'Rechte' };
 
 function changedFields(have, want) {
@@ -581,9 +600,13 @@ async function buildRedesignSteps(c) {
   const onboardingIds = [];
   try {
     const ob = await api('GET', `/guilds/${guild.id}/onboarding`);
-    for (const id of ob.default_channel_ids ?? []) { protectOnce(id, 'Standardkanal im Onboarding'); onboardingIds.push(id); }
+    // Onboarding channels are never deleted. They only have to stay visible to @everyone while
+    // onboarding is on: a disabled onboarding still stores its channels, which may then be hidden.
+    const live = ob.enabled !== false;
+    const use = (id, why) => { protectOnce(id, why); if (live) onboardingIds.push(id); };
+    for (const id of ob.default_channel_ids ?? []) use(id, 'Standardkanal im Onboarding');
     for (const p of ob.prompts ?? []) {
-      for (const o of p.options ?? []) for (const id of o.channel_ids ?? []) { protectOnce(id, `im Onboarding verwendet („${p.title}")`); onboardingIds.push(id); }
+      for (const o of p.options ?? []) for (const id of o.channel_ids ?? []) use(id, `im Onboarding verwendet („${p.title}")`);
     }
   } catch (err) {
     readFailures.push(`Onboarding nicht lesbar (${err.message.slice(0, 80)}); Abhilfe: dem Bot „Server verwalten" geben`);
@@ -596,7 +619,10 @@ async function buildRedesignSteps(c) {
   }
   for (const f of readFailures) warnings.push(`${f}. Bis dahin löscht --delete-old nichts.`);
 
-  const match = matchStructure(channels, { journal, env: matchEnv, guild, community, news, noHide: onboardingIds });
+  // A channel already opened to the Member role is not private: it may be adopted again without
+  // a journal (after the redesign every member channel is hidden from @everyone).
+  const memberRole = matchRole(roles, ROLES.find((r) => r.key === 'member'), journal);
+  const match = matchStructure(channels, { journal, env: matchEnv, guild, community, news, noHide: onboardingIds, openTo: memberRole ? [memberRole.id] : [] });
 
   // Threads of every channel that could go: active, archived public and (text channels, needs
   // „Threads verwalten") archived private, e.g. closed ticket threads. Unreadable = protected.
@@ -631,7 +657,7 @@ async function buildRedesignSteps(c) {
   // plan shows those fields as changing.
   const audienceIds = (plan = false) => {
     const r = (k) => ids.roles[k] ?? (plan ? 'neu' : null);
-    return { everyone: guild.id, kunde: r('kunde'), team: r('team'), admin: r('admin'), bot: me.id };
+    return { everyone: guild.id, member: r('member'), kunde: r('kunde'), team: r('team'), admin: r('admin'), bot: me.id };
   };
   // Overwrites as proposed; an adopted channel keeps those of roles and members the proposal
   // does not mention (merged, not replaced).
@@ -654,7 +680,7 @@ async function buildRedesignSteps(c) {
   if (!has(PERM.MANAGE_GUILD_EXPRESSIONS) && !has(PERM.CREATE_GUILD_EXPRESSIONS)) missingPerm.push([0n, 'Ausdrücke verwalten', 'keine Emojis und Sticker; Beiträge, die neue Emojis brauchen, entfallen']);
   for (const [, name, effect] of missingPerm) warnings.push(`Bot fehlt „${name}": ${effect}.`);
   if (!canPin) warnings.push('Bot fehlt „Nachrichten anheften" (oder Administrator): Beiträge werden nicht angeheftet.');
-  const dummy = { everyone: '1', kunde: '1', team: '1', admin: '1', bot: '1' };
+  const dummy = { everyone: '1', member: '1', kunde: '1', team: '1', admin: '1', bot: '1' };
   const dropped = STRUCTURE_CHANNELS.reduce((d, ch) => d | overwritesFor(ch.access, dummy, botPerms).dropped, 0n);
   if (dropped) warnings.push(`Bot fehlt ${permNames(dropped).join(', ')}: Discord lässt nur Rechte vergeben, die der Bot selbst hat; diese fehlen in den Kanalrechten.`);
   const staff = ['team', 'admin'].map((k) => roles.find((r) => r.id === ids.roles[k]) ?? { name: ROLES.find((r) => r.key === k).name, mentionable: false });
@@ -715,14 +741,18 @@ async function buildRedesignSteps(c) {
       }
       continue;
     }
-    const want = { color: colorInt(def.color), hoist: def.hoist };
+    // The name too: roles adopted under their German name (Kunde, Benachrichtigungen) are renamed.
+    const want = { name: def.name, color: colorInt(def.color), hoist: def.hoist };
     const diff = Object.keys(want).filter((k) => role[k] !== want[k]);
     const high = above(role) ? `steht auf oder über der Bot-Rolle, bleibt unverändert` : null;
     const label = `Rolle ${def.name}${role.name !== def.name ? ` („${role.name}")` : ''}`;
     if (!diff.length) step('roles', label, null, 'behalten, schon aktuell');
     else {
       step('roles', `${label} ändern: ${diff.map((k) => ROLE_FIELD[k]).join(', ')}`, async () => {
-        journal.roles[def.key] ??= { id: role.id, name: role.name, created: false, old: { color: role.color, hoist: role.hoist } };
+        journal.roles[def.key] ??= { id: role.id, name: role.name, created: false, old: { name: role.name, color: role.color, hoist: role.hoist } };
+        // Entries from before the rename lack the old name; rollback restores it.
+        const rec = journal.roles[def.key];
+        if (!rec.created && rec.old && !('name' in rec.old)) rec.old.name = role.name;
         await save();
         await api('PATCH', `/guilds/${guild.id}/roles/${role.id}`, want);
       }, high ?? canRoles);
@@ -855,8 +885,10 @@ async function buildRedesignSteps(c) {
   // into the new form instead of leaving a second post behind.
   async function existingPost(key, chId, footer, header, n) {
     const msgs = await api('GET', `/channels/${chId}/messages?limit=100`);
-    const found = findByFooter(msgs, me.id, footer, header, n);
-    if (found.length) return { messageIds: found, legacy: false };
+    for (const f of [footer, OLD_FOOTERS[key]].filter(Boolean)) {
+      const found = findByFooter(msgs, me.id, f, header, n);
+      if (found.length) return { messageIds: found, legacy: false };
+    }
     const legacy = journal.posts[key]?.channelId === chId ? journal.posts[key].messageIds : findMarked(msgs, me.id, key);
     return { messageIds: [...legacy], legacy: legacy.some(Boolean) };
   }

@@ -1,5 +1,5 @@
 // Discord HTTP interactions: signature check, payload types, reply helpers.
-import contract from '../../../loader/api/contract.json';
+// English error texts for replies: lib/errors-en.ts.
 import type { Env } from '../types.js';
 
 // Discord's requests are signed moments before they arrive; anything older or newer is refused.
@@ -90,11 +90,4 @@ export function subcommandOf(interaction: Interaction): { name: string; options:
   const sub = interaction.data?.options?.[0];
   if (!sub || sub.type !== 1) return null;
   return { name: sub.name, options: new Map((sub.options ?? []).map(o => [o.name, o.value])) };
-}
-
-type ErrorCode = keyof typeof contract.error_codes;
-
-// User-facing message for an error code, from loader/api/contract.json.
-export function errorMessage(code: ErrorCode): string {
-  return contract.error_codes[code].message;
 }

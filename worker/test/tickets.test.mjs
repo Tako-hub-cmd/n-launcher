@@ -80,16 +80,18 @@ test('opens private thread and adds user', async () => {
     assert.equal(thread.type, 12);
     assert.equal(thread.invitable, false);
     assert.equal(thread.auto_archive_duration, 10080);
-    assert.equal(thread.name, 'lizenz-buyer-one');
+    assert.equal(thread.name, 'license-buyer-one');
 
     const msg = d.calls[2].body;
     assert.match(msg.content, /<@&team-role>/);
     assert.match(msg.content, /<@&admin-role>/);
-    assert.match(msg.content, new RegExp(`<@${BUYER}>`));
+    assert.match(msg.content, new RegExp(`\\*\\*Buy a license\\*\\* for <@${BUYER}>`));
+    assert.match(msg.content, /1 Day, 3 Days, 1 Week, 1 Month, Lifetime/);
+    assert.match(msg.content, /the button below closes the ticket/);
     assert.deepEqual([...msg.allowed_mentions.roles].sort(), ['admin-role', 'team-role']);
     assert.deepEqual(msg.allowed_mentions.users, [BUYER]);
     const buttons = msg.components.flatMap(row => row.components);
-    assert.deepEqual(buttons.map(b => [b.custom_id, b.label]), [['ticket:close', 'Ticket schließen']]);
+    assert.deepEqual(buttons.map(b => [b.custom_id, b.label]), [['ticket:close', 'Close ticket']]);
 
     const [row] = await t.rows();
     assert.equal(row.thread_id, 'thr-1');
@@ -108,11 +110,11 @@ test('opens private thread and adds user', async () => {
 test('thread name: lowercase, only [a-z0-9-], at most 100 characters, falls back to the id', async () => {
   const { tickets } = await setup();
   assert.equal(tickets.threadName('support', '__Ä.B--c__', BUYER), 'support-b-c');
-  assert.equal(tickets.threadName('lizenz', '...', BUYER), `lizenz-${BUYER}`);
-  assert.equal(tickets.threadName('lizenz', '', BUYER), `lizenz-${BUYER}`);
+  assert.equal(tickets.threadName('lizenz', '...', BUYER), `license-${BUYER}`);
+  assert.equal(tickets.threadName('lizenz', '', BUYER), `license-${BUYER}`);
   const long = tickets.threadName('lizenz', 'x'.repeat(98) + '-yyy', BUYER);
   assert.equal(long.length <= 100, true);
-  assert.match(long, /^lizenz-x+$/);
+  assert.match(long, /^license-x+$/);
 });
 
 test('kinds are separate; same kind again reuses the open ticket', async () => {
@@ -493,7 +495,7 @@ test('POST /tickets without session -> E_TOKEN_EXPIRED; with session -> { ok, ur
     const r2 = await post(TOKEN);
     assert.equal(r2.status, 200);
     assert.deepEqual(await r2.json(), { ok: true, url: url('thr-1') });
-    assert.equal(d.calls[0].body.name, 'lizenz-launcher-user');
+    assert.equal(d.calls[0].body.name, 'license-launcher-user');
     const [row] = await t.rows();
     assert.equal(row.kind, 'lizenz');
     assert.equal(row.source, 'launcher');
@@ -567,7 +569,7 @@ test('ticket:open shows an ephemeral choice of kind', async () => {
     assert.equal(j.data.flags, 64);
     const btns = j.data.components.flatMap(row => row.components);
     assert.deepEqual(btns.map(b => [b.custom_id, b.label]), [
-      ['ticket:new:lizenz', 'Lizenz kaufen'],
+      ['ticket:new:lizenz', 'Buy a license'],
       ['ticket:new:support', 'Support'],
     ]);
     assert.equal(d.calls.length, 0);
@@ -581,10 +583,10 @@ test('ticket:new:lizenz -> deferred ephemeral reply, then @original edited with 
     const j = await t.click('ticket:new:lizenz');
     assertDeferred(j);
     await t.ctx.flush();
-    assert.equal(d.calls[0].body.name, 'lizenz-click-user');
+    assert.equal(d.calls[0].body.name, 'license-click-user');
     const [edit] = t.edits(d);
     assert.equal(edit.path, EDIT_PATH);
-    assert.match(edit.body.content, new RegExp(url('thr-1')));
+    assert.equal(edit.body.content, `Your ticket is open: ${url('thr-1')}`);
     assert.deepEqual(edit.body.allowed_mentions, { parse: [] });
     const [row] = await t.rows();
     assert.equal(row.source, 'discord');
@@ -592,7 +594,7 @@ test('ticket:new:lizenz -> deferred ephemeral reply, then @original edited with 
     // Second click: the existing ticket's link.
     assertDeferred(await t.click('ticket:new:lizenz'));
     await t.ctx.flush();
-    assert.match(t.edits(d)[1].body.content, new RegExp(url('thr-1')));
+    assert.equal(t.edits(d)[1].body.content, `You already have an open ticket: ${url('thr-1')}`);
     assert.equal(d.threadCalls().length, 1);
 
     // Other kind: its own ticket.
@@ -612,7 +614,7 @@ test('ticket:new:* at the daily limit -> E_RATE_LIMIT text', async () => {
     }
     assertDeferred(await t.click('ticket:new:support'));
     await t.ctx.flush();
-    assert.match(t.edits(d)[0].body.content, /Zu viele Anfragen\./);
+    assert.match(t.edits(d)[0].body.content, /^Too many requests\. You can open at most 3 new tickets per day\./);
   } finally { d.restore(); }
 });
 
@@ -623,7 +625,7 @@ test('ticket:new:* when tickets are not set up -> says so, no Discord call', asy
     const j = await t.click('ticket:new:lizenz');
     assert.equal(j.type, 4);
     assert.equal(j.data.flags, 64);
-    assert.equal(j.data.content, 'Tickets sind noch nicht eingerichtet. Melde dich bei einem Admin.');
+    assert.equal(j.data.content, 'Tickets are not set up yet. Please ping an admin.');
     await t.ctx.flush();
     assert.equal(d.calls.length, 0);
   } finally { d.restore(); }
@@ -640,7 +642,7 @@ test('ticket:new:* error inside waitUntil: logged without secrets, reply edited,
     await t.ctx.flush();
     const [edit] = t.edits(d);
     assert.equal(edit.path, EDIT_PATH);
-    assert.match(edit.body.content, /erneut/);
+    assert.match(edit.body.content, /try again/);
     const logged = log.restore();
     assert.ok(logged.length > 0);
     for (const line of logged) {
@@ -655,7 +657,7 @@ test('ticket:new:* error inside waitUntil: logged without secrets, reply edited,
   }
 });
 
-test('ticket:close -> deferred; owner closes, stranger gets Keine Berechtigung, unknown thread', async () => {
+test('ticket:close -> deferred; owner closes, stranger gets a permission refusal, unknown thread', async () => {
   const t = await buttons();
   const d = fakeDiscord();
   try {
@@ -663,18 +665,18 @@ test('ticket:close -> deferred; owner closes, stranger gets Keine Berechtigung, 
 
     assertDeferred(await t.click('ticket:close', { userId: OTHER, roles: [], channelId: 'thr-1' }));
     await t.ctx.flush();
-    assert.equal(t.edits(d)[0].body.content, 'Keine Berechtigung.');
+    assert.equal(t.edits(d)[0].body.content, "You don't have permission to close this ticket.");
     assert.equal((await t.openRows()).length, 1);
 
     assertDeferred(await t.click('ticket:close', { userId: STAFF, roles: ['team-role'], channelId: 'thr-1' }));
     await t.ctx.flush();
-    assert.equal(t.edits(d)[1].body.content, 'Ticket geschlossen.');
+    assert.equal(t.edits(d)[1].body.content, 'Ticket closed.');
     assert.ok(d.calls.some(c => c.method === 'PATCH' && c.path === '/channels/thr-1' && c.body.archived && c.body.locked));
     assert.equal((await t.openRows()).length, 0);
 
     assertDeferred(await t.click('ticket:close', { userId: BUYER, channelId: 'thr-1' }));
     await t.ctx.flush();
-    assert.equal(t.edits(d)[2].body.content, 'Ticket nicht gefunden.');
+    assert.equal(t.edits(d)[2].body.content, 'Ticket not found.');
   } finally { d.restore(); }
 });
 
@@ -686,7 +688,7 @@ test('ticket:close: archive failure -> generic failure text, ticket stays open',
     await t.open();
     assertDeferred(await t.click('ticket:close', { userId: BUYER, channelId: 'thr-1' }));
     await t.ctx.flush();
-    assert.match(t.edits(d)[0].body.content, /erneut/);
+    assert.match(t.edits(d)[0].body.content, /try again/);
     assert.equal((await t.openRows()).length, 1);
     assert.deepEqual(log.restore(), ['ticket button failed (Error)']);
   } finally { log.restore(); d.restore(); }
@@ -699,9 +701,9 @@ test('ticket buttons outside the server and unknown buttons', async () => {
     const dm = await t.click('ticket:new:lizenz', { member: false });
     assert.equal(dm.type, 4);
     assert.equal(dm.data.flags, 64);
-    assert.match(dm.data.content, /Server/);
+    assert.match(dm.data.content, /only work on the server/);
     const unknown = await t.click('something:else');
-    assert.equal(unknown.data.content, 'Unbekannte Aktion.');
+    assert.equal(unknown.data.content, 'Unknown action.');
     await t.ctx.flush();
     assert.equal(d.calls.length, 0);
   } finally { d.restore(); }

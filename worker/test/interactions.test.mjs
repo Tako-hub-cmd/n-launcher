@@ -1,4 +1,4 @@
-// POST /interactions: signature check, PING, admin check and the /key and /lizenz commands.
+// POST /interactions: signature check, PING, admin check and the /key and /license commands.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,6 +11,7 @@ const BUYER = '222222222222222222';
 const OTHER = '333333333333333333';
 const HW = 'b'.repeat(64);
 const KEY_RE = /\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/g;
+const FORBIDDEN = /You don't have permission to do that\. `\/key` and `\/license` are for admins only\./;
 
 const STRING = 3, INTEGER = 4, BOOLEAN = 5, USER = 6;
 const opt = (name, type, value) => ({ name, type, value });
@@ -90,8 +91,8 @@ test('rejects body changed after signing -> 401', async () => {
   const t = await setup();
   const r = await t.send({ type: 1 }, { bodyOverride: JSON.stringify({ type: 1 }) + ' ' });
   assert.equal(r.status, 401);
-  const r2 = await t.send(command('key', 'erstellen', [opt('stufe', STRING, '1d')], { roles: [] }), {
-    bodyOverride: JSON.stringify(command('key', 'erstellen', [opt('stufe', STRING, '1d')])),
+  const r2 = await t.send(command('key', 'create', [opt('tier', STRING, '1d')], { roles: [] }), {
+    bodyOverride: JSON.stringify(command('key', 'create', [opt('tier', STRING, '1d')])),
   });
   assert.equal(r2.status, 401);
   assert.equal(await t.count('licence_keys'), 0);
@@ -138,32 +139,35 @@ test('verifyInteraction: valid signature true, anything malformed false without 
 
 test('non-admin gets refusal', async () => {
   const t = await setup();
-  const j = await t.run('key', 'erstellen', [opt('stufe', STRING, '1m'), opt('anzahl', INTEGER, 3)], { roles: ['team-role'] });
+  const j = await t.run('key', 'create', [opt('tier', STRING, '1m'), opt('count', INTEGER, 3)], { roles: ['team-role'] });
   assertEphemeral(j);
-  assert.match(j.data.content, /Keine Berechtigung/);
+  assert.match(j.data.content, FORBIDDEN);
   assert.equal(await t.count('licence_keys'), 0);
-  // Every command, not only erstellen.
-  const j2 = await t.run('lizenz', 'entsperren', [opt('nutzer', USER, BUYER)], { roles: ['team-role'] });
-  assert.match(j2.data.content, /Keine Berechtigung/);
+  // Every command, not only create.
+  const j2 = await t.run('license', 'unrevoke', [opt('user', USER, BUYER)], { roles: ['team-role'] });
+  assert.match(j2.data.content, FORBIDDEN);
+  // The old German command names get the same refusal from a non-admin.
+  const j3 = await t.run('lizenz', 'entsperren', [opt('nutzer', USER, BUYER)], { roles: ['team-role'] });
+  assert.match(j3.data.content, FORBIDDEN);
 });
 
 test('command without member (user instead of member) -> 200, ephemeral refusal, no error', async () => {
   const t = await setup();
-  const j = await t.run('key', 'erstellen', [opt('stufe', STRING, '1d')], { member: false });
+  const j = await t.run('key', 'create', [opt('tier', STRING, '1d')], { member: false });
   assertEphemeral(j);
-  assert.match(j.data.content, /Keine Berechtigung/);
+  assert.match(j.data.content, FORBIDDEN);
   assert.equal(await t.count('licence_keys'), 0);
   // member without roles field
-  const r = await t.send({ ...command('key', 'info', [opt('schluessel', STRING, 'AAAA-AAAA-AAAA')]), member: { user: { id: ADMIN } } });
+  const r = await t.send({ ...command('key', 'info', [opt('key', STRING, 'AAAA-AAAA-AAAA')]), member: { user: { id: ADMIN } } });
   assert.equal(r.status, 200);
-  assert.match((await r.json()).data.content, /Keine Berechtigung/);
+  assert.match((await r.json()).data.content, FORBIDDEN);
 });
 
-// ---- /key erstellen -----------------------------------------------------------------------
+// ---- /key create --------------------------------------------------------------------------
 
-test('/key erstellen stufe:1m anzahl:3 as admin', async () => {
+test('/key create tier:1m count:3 as admin', async () => {
   const t = await setup();
-  const j = await t.run('key', 'erstellen', [opt('stufe', STRING, '1m'), opt('anzahl', INTEGER, 3), opt('notiz', STRING, 'Ticket 42')]);
+  const j = await t.run('key', 'create', [opt('tier', STRING, '1m'), opt('count', INTEGER, 3), opt('note', STRING, 'Ticket 42')]);
   assertEphemeral(j);
   const content = j.data.content;
   const block = /```\n([\s\S]*?)\n```/.exec(content);
@@ -171,8 +175,8 @@ test('/key erstellen stufe:1m anzahl:3 as admin', async () => {
   const keys = block[1].split('\n');
   assert.equal(keys.length, 3);
   for (const k of keys) assert.match(k, /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-  assert.match(content, /1 Monat/);
-  assert.match(content, /beim Einlösen/);
+  assert.match(content, /3 keys, tier \*\*1 Month\*\*/);
+  assert.match(content, /starts when the key is redeemed/);
   const { results } = await t.env.DB.prepare('SELECT * FROM licence_keys').all();
   assert.equal(results.length, 3);
   for (const row of results) {
@@ -188,28 +192,37 @@ test('/key erstellen stufe:1m anzahl:3 as admin', async () => {
   }
 });
 
-test('/key erstellen without anzahl creates one key', async () => {
+test('/key create without count creates one key', async () => {
   const t = await setup();
-  const j = await t.run('key', 'erstellen', [opt('stufe', STRING, 'lifetime')]);
+  const j = await t.run('key', 'create', [opt('tier', STRING, 'lifetime')]);
   assert.equal(j.data.content.match(KEY_RE).length, 1);
-  assert.match(j.data.content, /Lifetime/);
+  assert.match(j.data.content, /1 key, tier \*\*Lifetime\*\*/);
   assert.equal(await t.count('licence_keys'), 1);
 });
 
-test('/key erstellen: anzahl out of 1..10, unknown stufe or long notiz -> refusal without rows', async () => {
+test('/key create: count out of 1..10, unknown tier or long note -> refusal without rows', async () => {
   const t = await setup();
   for (const options of [
-    [opt('stufe', STRING, '1m'), opt('anzahl', INTEGER, 11)],
-    [opt('stufe', STRING, '1m'), opt('anzahl', INTEGER, 0)],
-    [opt('stufe', STRING, '1m'), opt('anzahl', INTEGER, 2.5)],
-    [opt('stufe', STRING, '2y')],
+    [opt('tier', STRING, '1m'), opt('count', INTEGER, 11)],
+    [opt('tier', STRING, '1m'), opt('count', INTEGER, 0)],
+    [opt('tier', STRING, '1m'), opt('count', INTEGER, 2.5)],
+    [opt('tier', STRING, '2y')],
     [],
-    [opt('stufe', STRING, '1d'), opt('notiz', STRING, 'x'.repeat(201))],
+    [opt('tier', STRING, '1d'), opt('note', STRING, 'x'.repeat(201))],
   ]) {
-    const j = await t.run('key', 'erstellen', options);
+    const j = await t.run('key', 'create', options);
     assertEphemeral(j);
     assert.equal(j.data.content.match(KEY_RE), null, JSON.stringify(options));
   }
+  assert.equal(await t.count('licence_keys'), 0);
+});
+
+test('/key create: the old German option names are not accepted', async () => {
+  const t = await setup();
+  const j = await t.run('key', 'create', [opt('stufe', STRING, '1m')]);
+  assert.match(j.data.content, /Unknown tier/);
+  const old = await t.run('key', 'erstellen', [opt('stufe', STRING, '1m')]);
+  assert.match(old.data.content, /Unknown command/);
   assert.equal(await t.count('licence_keys'), 0);
 });
 
@@ -218,54 +231,54 @@ test('/key erstellen: anzahl out of 1..10, unknown stufe or long notiz -> refusa
 test('/key info: unredeemed, redeemed with expiry, lifetime, unknown', async () => {
   const t = await setup();
   const fresh = await t.newKey('3d');
-  const j1 = await t.run('key', 'info', [opt('schluessel', STRING, fresh.toLowerCase())]);
+  const j1 = await t.run('key', 'info', [opt('key', STRING, fresh.toLowerCase())]);
   assertEphemeral(j1);
-  assert.match(j1.data.content, /3 Tage/);
-  assert.match(j1.data.content, /noch nicht eingelöst/);
+  assert.match(j1.data.content, /3 Days/);
+  assert.match(j1.data.content, /Redeemed: not yet/);
   assert.match(j1.data.content, new RegExp(`<@${ADMIN}>`));
   assert.ok(!j1.data.content.includes(fresh), 'reply shows only the hint');
 
   const week = await t.redeem(BUYER, '1w');
-  const j2 = await t.run('key', 'info', [opt('schluessel', STRING, week)]);
-  assert.match(j2.data.content, /1 Woche/);
+  const j2 = await t.run('key', 'info', [opt('key', STRING, week)]);
+  assert.match(j2.data.content, /1 Week/);
   assert.match(j2.data.content, new RegExp(`<@${BUYER}>`));
   assert.match(j2.data.content, new RegExp(`<t:${t.nowS + 604800}:f>`));
 
   const life = await t.redeem(OTHER, 'lifetime');
-  const j3 = await t.run('key', 'info', [opt('schluessel', STRING, life)]);
+  const j3 = await t.run('key', 'info', [opt('key', STRING, life)]);
   assert.match(j3.data.content, /Lifetime/);
   assert.match(j3.data.content, new RegExp(`<@${OTHER}>`));
-  assert.match(j3.data.content, /unbegrenzt/);
+  assert.match(j3.data.content, /Expires: never/);
 
-  const j4 = await t.run('key', 'info', [opt('schluessel', STRING, 'ZZZZ-ZZZZ-ZZZZ')]);
-  assert.match(j4.data.content, /nicht gefunden/);
+  const j4 = await t.run('key', 'info', [opt('key', STRING, 'ZZZZ-ZZZZ-ZZZZ')]);
+  assert.match(j4.data.content, /not found/);
 });
 
-// ---- /key sperren, /lizenz entsperren -----------------------------------------------------
+// ---- /key revoke, /license unrevoke -------------------------------------------------------
 
-test('/key sperren on a redeemed key revokes the licence of <@id>; /lizenz entsperren lifts it', async () => {
+test('/key revoke on a redeemed key revokes the licence of <@id>; /license unrevoke lifts it', async () => {
   const t = await setup();
   const key = await t.redeem(BUYER, '1m');
-  const j = await t.run('key', 'sperren', [opt('schluessel', STRING, key), opt('grund', STRING, 'Rückbuchung')]);
+  const j = await t.run('key', 'revoke', [opt('key', STRING, key), opt('reason', STRING, 'Chargeback')]);
   assertEphemeral(j);
-  assert.match(j.data.content, new RegExp(`Lizenz von <@${BUYER}>`));
-  assert.match(j.data.content, /gesperrt/);
+  assert.match(j.data.content, new RegExp(`license of <@${BUYER}> is now revoked`));
+  assert.match(j.data.content, /`\/license unrevoke`/);
   const revoked = await t.env.DB.prepare('SELECT revoked_at FROM licences WHERE discord_id = ?').bind(BUYER).first('revoked_at');
   assert.notEqual(revoked, null);
 
-  const info = await t.run('lizenz', 'info', [opt('nutzer', USER, BUYER)]);
-  assert.match(info.data.content, /gesperrt/);
+  const info = await t.run('license', 'info', [opt('user', USER, BUYER)]);
+  assert.match(info.data.content, /Status: revoked/);
 
-  const u = await t.run('lizenz', 'entsperren', [opt('nutzer', USER, BUYER)]);
+  const u = await t.run('license', 'unrevoke', [opt('user', USER, BUYER)]);
   assertEphemeral(u);
-  assert.match(u.data.content, /aufgehoben/);
+  assert.match(u.data.content, /unrevoked/);
   const after = await t.env.DB.prepare('SELECT revoked_at FROM licences WHERE discord_id = ?').bind(BUYER).first('revoked_at');
   assert.equal(after, null);
 
-  const again = await t.run('lizenz', 'entsperren', [opt('nutzer', USER, BUYER)]);
-  assert.match(again.data.content, /nicht gesperrt/);
-  const none = await t.run('lizenz', 'entsperren', [opt('nutzer', USER, OTHER)]);
-  assert.match(none.data.content, /keine Lizenz/);
+  const again = await t.run('license', 'unrevoke', [opt('user', USER, BUYER)]);
+  assert.match(again.data.content, /is not revoked/);
+  const none = await t.run('license', 'unrevoke', [opt('user', USER, OTHER)]);
+  assert.match(none.data.content, /has no license/);
 
   // Audit: acting admin and affected user, never the key.
   const { results } = await t.env.DB.prepare('SELECT discord_id, action, meta FROM audit_log').all();
@@ -275,45 +288,46 @@ test('/key sperren on a redeemed key revokes the licence of <@id>; /lizenz entsp
   assert.equal(revokeRow.discord_id, ADMIN);
   assert.equal(JSON.parse(revokeRow.meta).discord_id, BUYER);
   assert.equal(JSON.parse(revokeRow.meta).key_hint, key.slice(-4));
+  assert.equal(JSON.parse(revokeRow.meta).reason, 'Chargeback');
   const unrevokeRows = results.filter(r => r.action === 'admin_licence_unrevoke');
   assert.equal(unrevokeRows.length, 1, 'only the call that changed state is audited');
   assert.equal(unrevokeRows[0].discord_id, ADMIN);
   assert.equal(JSON.parse(unrevokeRows[0].meta).discord_id, BUYER);
 });
 
-test('/key sperren on an unredeemed key makes it unusable; unknown key -> nicht gefunden', async () => {
+test('/key revoke on an unredeemed key makes it unusable; unknown key -> not found', async () => {
   const t = await setup();
   const key = await t.newKey('1d');
-  const j = await t.run('key', 'sperren', [opt('schluessel', STRING, key)]);
-  assert.match(j.data.content, /Schlüssel …[A-Z0-9]{4} gesperrt/);
+  const j = await t.run('key', 'revoke', [opt('key', STRING, key)]);
+  assert.match(j.data.content, /Key …[A-Z0-9]{4} revoked\. It can no longer be redeemed\./);
   const r = await t.lic.redeemKey(t.env, { discordId: BUYER, rawKey: key, hwid: HW, now: t.nowS });
   assert.equal(r.ok, false);
   const row = (await t.env.DB.prepare("SELECT discord_id, meta FROM audit_log WHERE action = 'admin_key_revoke'").first());
   assert.equal(row.discord_id, ADMIN);
   assert.equal(JSON.parse(row.meta).discord_id, null);
 
-  const u = await t.run('key', 'sperren', [opt('schluessel', STRING, 'ZZZZ-ZZZZ-ZZZZ')]);
-  assert.match(u.data.content, /nicht gefunden/);
+  const u = await t.run('key', 'revoke', [opt('key', STRING, 'ZZZZ-ZZZZ-ZZZZ')]);
+  assert.match(u.data.content, /not found/);
 });
 
-// ---- /lizenz geraet-zuruecksetzen ---------------------------------------------------------
+// ---- /license reset-device ----------------------------------------------------------------
 
-test('/lizenz geraet-zuruecksetzen: third change in 30 days -> E_HWID_QUOTA text and erzwingen:ja hint', async () => {
+test('/license reset-device: third change in 30 days -> E_HWID_QUOTA text and force:True hint', async () => {
   const t = await setup();
   await t.redeem(BUYER, '1m');
   for (let i = 0; i < 2; i++) {
-    const j = await t.run('lizenz', 'geraet-zuruecksetzen', [opt('nutzer', USER, BUYER)]);
+    const j = await t.run('license', 'reset-device', [opt('user', USER, BUYER)]);
     assertEphemeral(j);
-    assert.match(j.data.content, /gelöst/, `reset ${i}`);
+    assert.match(j.data.content, /Device binding removed/, `reset ${i}`);
   }
-  const q = await t.run('lizenz', 'geraet-zuruecksetzen', [opt('nutzer', USER, BUYER)]);
+  const q = await t.run('license', 'reset-device', [opt('user', USER, BUYER)]);
   assertEphemeral(q);
-  assert.match(q.data.content, /Gerätewechsel-Kontingent aufgebraucht\./);
-  assert.match(q.data.content, /erzwingen:ja/);
+  assert.match(q.data.content, /`E_HWID_QUOTA`: Device change limit reached\./);
+  assert.match(q.data.content, /force:True/);
   assert.equal(await t.count('hwid_resets'), 2);
 
-  const f = await t.run('lizenz', 'geraet-zuruecksetzen', [opt('nutzer', USER, BUYER), opt('erzwingen', BOOLEAN, true)]);
-  assert.match(f.data.content, /gelöst/);
+  const f = await t.run('license', 'reset-device', [opt('user', USER, BUYER), opt('force', BOOLEAN, true)]);
+  assert.match(f.data.content, /Device binding removed.*\(forced\)/);
   assert.equal(await t.count('hwid_resets'), 3);
   const resetRows = (await t.env.DB.prepare("SELECT discord_id, meta FROM audit_log WHERE action = 'licence_device_reset'").all()).results;
   assert.equal(resetRows.length, 3);
@@ -322,42 +336,43 @@ test('/lizenz geraet-zuruecksetzen: third change in 30 days -> E_HWID_QUOTA text
     assert.equal(JSON.parse(r.meta).discord_id, BUYER);
   }
 
-  const n = await t.run('lizenz', 'geraet-zuruecksetzen', [opt('nutzer', USER, OTHER)]);
-  assert.match(n.data.content, /keine Lizenz/);
+  const n = await t.run('license', 'reset-device', [opt('user', USER, OTHER)]);
+  assert.match(n.data.content, /has no license/);
 });
 
-// ---- /lizenz info -------------------------------------------------------------------------
+// ---- /license info ------------------------------------------------------------------------
 
-test('/lizenz info: no licence -> keine Lizenz; with licence: tier, expiry, device, changes', async () => {
+test('/license info: no license -> has no license; with license: tier, expiry, device, changes', async () => {
   const t = await setup();
-  const j = await t.run('lizenz', 'info', [opt('nutzer', USER, OTHER)]);
+  const j = await t.run('license', 'info', [opt('user', USER, OTHER)]);
   assertEphemeral(j);
-  assert.match(j.data.content, /keine Lizenz/);
+  assert.match(j.data.content, /has no license/);
 
   await t.redeem(BUYER, '1w');
-  const k = await t.run('lizenz', 'info', [opt('nutzer', USER, BUYER)]);
-  assert.match(k.data.content, /1 Woche/);
+  const k = await t.run('license', 'info', [opt('user', USER, BUYER)]);
+  assert.match(k.data.content, /1 Week/);
   assert.match(k.data.content, new RegExp(`<t:${t.nowS + 604800}:f>`));
-  assert.match(k.data.content, /Gerät gebunden: ja/);
-  assert.match(k.data.content, /Gerätewechsel.*: 0/);
+  assert.match(k.data.content, /Status: active/);
+  assert.match(k.data.content, /Device bound: yes/);
+  assert.match(k.data.content, /Device changes.*: 0/);
 
   await t.redeem(OTHER, 'lifetime');
-  const l = await t.run('lizenz', 'info', [opt('nutzer', USER, OTHER)]);
-  assert.match(l.data.content, /unbegrenzt/);
+  const l = await t.run('license', 'info', [opt('user', USER, OTHER)]);
+  assert.match(l.data.content, /Expires: never/);
 });
 
-test('/lizenz with a malformed user option -> refusal, no state change', async () => {
+test('/license with a malformed user option -> refusal, no state change', async () => {
   const t = await setup();
-  const j = await t.run('lizenz', 'entsperren', [opt('nutzer', USER, '<@&admin-role>')]);
+  const j = await t.run('license', 'unrevoke', [opt('user', USER, '<@&admin-role>')]);
   assertEphemeral(j);
-  assert.match(j.data.content, /Nutzer/);
-  const j2 = await t.run('lizenz', 'info', []);
-  assert.match(j2.data.content, /Nutzer/);
+  assert.match(j.data.content, /valid user/);
+  const j2 = await t.run('license', 'info', []);
+  assert.match(j2.data.content, /valid user/);
 });
 
 test('admin state changes are audited with the admin id, key creation included', async () => {
   const t = await setup();
-  const j = await t.run('key', 'erstellen', [opt('stufe', STRING, '1d'), opt('anzahl', INTEGER, 2)]);
+  const j = await t.run('key', 'create', [opt('tier', STRING, '1d'), opt('count', INTEGER, 2)]);
   const keys = j.data.content.match(KEY_RE);
   const row = await t.env.DB.prepare("SELECT discord_id, meta FROM audit_log WHERE action = 'licence_keys_create'").first();
   assert.equal(row.discord_id, ADMIN);
@@ -366,22 +381,22 @@ test('admin state changes are audited with the admin id, key creation included',
 
 // ---- other interaction types ---------------------------------------------------------------
 
-test('button (type 3) -> ephemeral Unbekannte Aktion until tickets exist', async () => {
+test('button (type 3) with an unknown custom_id -> ephemeral Unknown action', async () => {
   const t = await setup();
   const r = await t.send({ type: 3, data: { custom_id: 'x' }, member: { user: { id: ADMIN }, roles: [] } });
   assert.equal(r.status, 200);
   const j = await r.json();
   assertEphemeral(j);
-  assert.match(j.data.content, /Unbekannte Aktion/);
+  assert.match(j.data.content, /Unknown action/);
 });
 
 test('unknown command or subcommand -> ephemeral answer', async () => {
   const t = await setup();
-  const j = await t.run('key', 'loeschen', []);
+  const j = await t.run('key', 'delete', []);
   assertEphemeral(j);
-  assert.match(j.data.content, /Unbekannt/);
+  assert.match(j.data.content, /Unknown command/);
   const j2 = await t.run('foo', 'bar', []);
-  assert.match(j2.data.content, /Unbekannt/);
+  assert.match(j2.data.content, /Unknown command/);
 });
 
 test('malformed JSON with a valid signature -> 400', async () => {
@@ -395,17 +410,17 @@ test('malformed JSON with a valid signature -> 400', async () => {
 
 test('ephemeral(content) shape', async () => {
   const { ephemeral } = await loadModule('src/lib/interactions.ts');
-  const r = ephemeral('Hallo');
-  assert.deepEqual(await r.json(), { type: 4, data: { content: 'Hallo', flags: 64, allowed_mentions: { parse: [] } } });
+  const r = ephemeral('Hello');
+  assert.deepEqual(await r.json(), { type: 4, data: { content: 'Hello', flags: 64, allowed_mentions: { parse: [] } } });
 });
 
 // ---- commands.json ------------------------------------------------------------------------
 
-test('commands.json: key and lizenz, admin-only defaults, tier choices match TIERS', async () => {
+test('commands.json: key and license, admin-only defaults, tier choices match TIERS', async () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const commands = JSON.parse(readFileSync(join(here, '..', 'commands.json'), 'utf8'));
   const { TIERS } = await loadModule('src/lib/licence.ts');
-  assert.deepEqual(commands.map(c => c.name), ['key', 'lizenz']);
+  assert.deepEqual(commands.map(c => c.name), ['key', 'license']);
   for (const c of commands) {
     assert.equal(c.default_member_permissions, '0');
     assert.deepEqual(c.contexts, [0]);
@@ -413,21 +428,29 @@ test('commands.json: key and lizenz, admin-only defaults, tier choices match TIE
     assert.ok(c.description && c.description.length <= 100);
     for (const s of c.options) {
       assert.equal(s.type, 1);
+      assert.match(s.name, /^[a-z-]{1,32}$/);
       assert.ok(s.description && s.description.length <= 100);
-      for (const o of s.options ?? []) assert.ok(o.description && o.description.length <= 100, o.name);
+      for (const o of s.options ?? []) {
+        assert.match(o.name, /^[a-z-]{1,32}$/);
+        assert.ok(o.description && o.description.length <= 100, o.name);
+      }
     }
   }
   const sub = (cmd, name) => commands.find(c => c.name === cmd).options.find(s => s.name === name);
   const shape = (cmd, name) => sub(cmd, name).options.map(o => [o.name, o.type, !!o.required]);
-  assert.deepEqual(shape('key', 'erstellen'), [['stufe', STRING, true], ['anzahl', INTEGER, false], ['notiz', STRING, false]]);
-  assert.deepEqual(shape('key', 'info'), [['schluessel', STRING, true]]);
-  assert.deepEqual(shape('key', 'sperren'), [['schluessel', STRING, true], ['grund', STRING, false]]);
-  assert.deepEqual(shape('lizenz', 'info'), [['nutzer', USER, true]]);
-  assert.deepEqual(shape('lizenz', 'geraet-zuruecksetzen'), [['nutzer', USER, true], ['erzwingen', BOOLEAN, false]]);
-  assert.deepEqual(shape('lizenz', 'entsperren'), [['nutzer', USER, true]]);
-  const erstellen = sub('key', 'erstellen').options;
-  assert.deepEqual(erstellen[0].choices, Object.entries(TIERS).map(([value, t]) => ({ name: t.label, value })));
-  assert.equal(erstellen[1].min_value, 1);
-  assert.equal(erstellen[1].max_value, 10);
-  assert.equal(erstellen[2].max_length, 200);
+  assert.deepEqual(commands.find(c => c.name === 'key').options.map(s => s.name), ['create', 'info', 'revoke']);
+  assert.deepEqual(commands.find(c => c.name === 'license').options.map(s => s.name), ['info', 'reset-device', 'unrevoke']);
+  assert.deepEqual(shape('key', 'create'), [['tier', STRING, true], ['count', INTEGER, false], ['note', STRING, false]]);
+  assert.deepEqual(shape('key', 'info'), [['key', STRING, true]]);
+  assert.deepEqual(shape('key', 'revoke'), [['key', STRING, true], ['reason', STRING, false]]);
+  assert.deepEqual(shape('license', 'info'), [['user', USER, true]]);
+  assert.deepEqual(shape('license', 'reset-device'), [['user', USER, true], ['force', BOOLEAN, false]]);
+  assert.deepEqual(shape('license', 'unrevoke'), [['user', USER, true]]);
+  const create = sub('key', 'create').options;
+  assert.deepEqual(create[0].choices, Object.entries(TIERS).map(([value, t]) => ({ name: t.label, value })));
+  assert.deepEqual(create[0].choices.map(c => c.name), ['1 Day', '3 Days', '1 Week', '1 Month', 'Lifetime']);
+  assert.deepEqual(create[0].choices.map(c => c.value), ['1d', '3d', '1w', '1m', 'lifetime']);
+  assert.equal(create[1].min_value, 1);
+  assert.equal(create[1].max_value, 10);
+  assert.equal(create[2].max_length, 200);
 });

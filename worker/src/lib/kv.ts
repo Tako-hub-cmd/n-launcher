@@ -31,6 +31,30 @@ export async function consumeOAuthState(
   return JSON.parse(raw) as OAuthState;
 }
 
+// Fixed-window counter under `key`: true (and counted) while fewer than `max` hits happened in the
+// current window of `windowS` seconds, false once the limit is reached. The window starts at the
+// first hit; KV drops the counter when the window ends (KV's minimum TTL is 60 s).
+export async function hitRateLimit(env: Env, key: string, max: number, windowS: number): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  let start = now;
+  let count = 0;
+  const raw = await env.KV.get(key);
+  if (raw) {
+    try {
+      const v = JSON.parse(raw) as { s?: unknown; n?: unknown };
+      if (typeof v.s === 'number' && typeof v.n === 'number' && v.s + windowS > now) {
+        start = v.s;
+        count = v.n;
+      }
+    } catch { /* corrupt counter: start a new window */ }
+  }
+  if (count >= max) return false;
+  await env.KV.put(key, JSON.stringify({ s: start, n: count + 1 }), {
+    expirationTtl: Math.max(60, start + windowS - now),
+  });
+  return true;
+}
+
 // Returns true when the request is within rate limits.
 // Per-token: 20 req/min. Per-IP: 100 req/min.
 export async function checkRateLimit(

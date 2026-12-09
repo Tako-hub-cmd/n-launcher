@@ -94,8 +94,8 @@ export function stickers() {
 
   return {
     logo: plate(nLogo(place(160, 124, 196)), 'NEXUS'),
-    laeuft: plate(motif(g.status + redDot(21.5, 12)), 'LÄUFT'),
-    karte_fehlt: plate(motif(`<g opacity="0.45">${g.dma}</g>` + missingBadge), 'KARTE FEHLT', 27),
+    laeuft: plate(motif(g.status + redDot(21.5, 12)), 'RUNNING'),
+    karte_fehlt: plate(motif(`<g opacity="0.45">${g.dma}</g>` + missingBadge), 'CARD MISSING', 25),
     update: plate(motif(g.refresh + redDot(12, 12)), 'UPDATE'),
     support: plate(motif(g.support), 'SUPPORT'),
   };
@@ -147,13 +147,14 @@ export function postHeader(title) {
 
 // Headers of the pinned posts, by post key (discord/design/embeds.mjs). Recurring posts
 // (announcements, releases, incidents) carry an author line instead.
+// Keys and file names stay (headers/willkommen.png); the title is what members see.
 export const HEADERS = {
-  willkommen: 'WILLKOMMEN',
-  regeln: 'REGELN',
+  willkommen: 'WELCOME',
+  regeln: 'RULES',
   status: 'STATUS',
   download: 'DOWNLOAD',
   changelog: 'CHANGELOG',
   faq: 'FAQ',
-  fehlercodes: 'FEHLERCODES',
+  fehlercodes: 'ERROR CODES',
   tickets: 'TICKETS',
 };

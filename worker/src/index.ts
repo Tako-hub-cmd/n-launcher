@@ -5,6 +5,7 @@ import { handleRedeem } from './routes/licence.js';
 import { handleHealth } from './routes/health.js';
 import { handleValidate } from './routes/session.js';
 import { handleTicketRequest } from './routes/tickets.js';
+import { handleVerifyPage } from './routes/verify.js';
 import type { Env } from './types.js';
 
 const CORS_HEADERS = {
@@ -15,14 +16,18 @@ const CORS_HEADERS = {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    // CORS preflight
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
-    }
-
     const url = new URL(request.url);
     const { pathname } = url;
     const method = request.method;
+
+    // Verification pages: HTML for browsers, with their own security headers and no CORS.
+    // GET and POST only; every other method (HEAD and OPTIONS included) gets 405.
+    if (pathname === '/verify') return handleVerifyPage(request, env);
+
+    // CORS preflight
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
 
     let response: Response;
 

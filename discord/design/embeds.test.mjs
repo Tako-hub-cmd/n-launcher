@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { POSTS, CONTRACT, HIDDEN_CODES, resolvePost, placeholders, embedChars, TEMPLATES } from './embeds.mjs';
+import { POSTS, CONTRACT, HIDDEN_CODES, ERRORS_EN, resolvePost, placeholders, embedChars, TEMPLATES } from './embeds.mjs';
 import { CHANNELS, ROLES } from './structure.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -109,25 +109,46 @@ for (const post of POSTS) {
   });
 }
 
+const buttonIds = (key) => POSTS.find((p) => p.key === key).messages.flatMap((m) => (m.components ?? []).flatMap((r) => r.components.map((b) => b.custom_id)));
+
 test('Ticket-Panel trägt den Knopf ticket:open, Ticket-Threads ticket:close', () => {
-  const ids = (key) => POSTS.find((p) => p.key === key).messages.flatMap((m) => (m.components ?? []).flatMap((r) => r.components.map((b) => b.custom_id)));
-  assert.deepEqual(ids('tickets'), ['ticket:open']);
-  assert.ok(ids('ticket-lizenz').includes('ticket:close'));
-  assert.ok(ids('ticket-support').includes('ticket:close'));
-  assert.deepEqual(ids('ticket-art'), ['ticket:kind:lizenz', 'ticket:kind:support']);
+  assert.deepEqual(buttonIds('tickets'), ['ticket:open']);
+  assert.ok(buttonIds('ticket-lizenz').includes('ticket:close'));
+  assert.ok(buttonIds('ticket-support').includes('ticket:close'));
+  assert.deepEqual(buttonIds('ticket-art'), ['ticket:kind:lizenz', 'ticket:kind:support']);
 });
 
-test('Fehlercodes: jeder sichtbare Code aus contract.json steht genau einmal im Beitrag', () => {
+test('Regeln tragen den roten Knopf verify:start (Regeln akzeptieren und verifizieren)', () => {
+  assert.deepEqual(buttonIds('regeln'), ['verify:start']);
+  const btn = POSTS.find((p) => p.key === 'regeln').messages.at(-1).components[0].components[0];
+  assert.deepEqual([btn.label, btn.style, btn.emoji], ['Accept rules & verify', 4, { name: 'nx_shield' }]);
+});
+
+test('errors.en.mjs: ein englischer Text für jeden sichtbaren Code aus contract.json, keiner zu viel', () => {
+  const visible = Object.keys(CONTRACT.error_codes).filter((c) => !HIDDEN_CODES.has(c)).sort();
+  assert.deepEqual(Object.keys(ERRORS_EN).sort(), visible);
+  for (const [code, x] of Object.entries(ERRORS_EN)) {
+    assert.ok(x.message && x.recommendation, code);
+    assert.doesNotMatch(`${x.message} ${x.recommendation}`, /[äöüÄÖÜß]/, `${code}: noch deutsch`);
+  }
+});
+
+test('Fehlercodes: jeder sichtbare Code aus contract.json steht genau einmal im Beitrag, mit englischem Text', () => {
   const text = JSON.stringify(POSTS.find((p) => p.key === 'fehlercodes').messages);
   for (const code of Object.keys(CONTRACT.error_codes)) {
     const n = text.split(`\`${code}\``).length - 1;
     assert.equal(n, HIDDEN_CODES.has(code) ? 0 : 1, code);
+    if (!HIDDEN_CODES.has(code)) assert.ok(text.includes(ERRORS_EN[code].message), code);
   }
+  assert.doesNotMatch(text, /[äöüÄÖÜß]/);
+  assert.throws(() => TEMPLATES.fehlercodes({ error_codes: { E_NEW: {} } }), /no English text for E_NEW/);
 });
 
 test('Fehlercodes bleiben in den Grenzen, auch wenn contract.json doppelt so groß wird', () => {
   const big = { error_codes: Object.fromEntries(Object.entries(CONTRACT.error_codes).flatMap(([k, x]) => [[k, x], [`${k}_2`, x]])) };
-  const msgs = resolvePost(TEMPLATES.fehlercodes(big), ctx);
+  const fallback = { message: 'Not available yet.', recommendation: 'This feature is not in the current version yet.' };
+  const bigTexts = Object.fromEntries(Object.keys(big.error_codes).map((k) => [k, ERRORS_EN[k.replace(/_2$/, '')] ?? fallback]));
+  const msgs = resolvePost(TEMPLATES.fehlercodes(big, bigTexts), ctx);
   assert.deepEqual(msgs.flatMap((m, i) => checkMessage(m, `Nachricht ${i + 1}`)), []);
   assert.ok(msgs[0].files, 'Kopfbild nur auf der ersten Nachricht');
   assert.ok(msgs.slice(1).every((m) => !m.files));
@@ -150,6 +171,16 @@ test('Bilder haben Discords Maße und Größen', () => {
   expect('brand/thumb.png', (p) => p.w === p.h && p.w >= 160, 'quadratisch ≥ 160');
   for (const f of readdirSync(join(EXPORT, 'headers'))) expect(`headers/${f}`, (p) => p.w === 1200 && p.h === 300 && p.bytes <= 512 * KB, '1200×300, ≤ 512 KB');
   assert.ok(readdirSync(join(EXPORT, 'emoji')).length <= 50, 'mehr Emojis als die 50 statischen Plätze ohne Boost');
+});
+
+test('Was Mitglieder sehen, ist englisch: Beiträge, Kanal- und Rollennamen, Themen (keine Umlaute)', () => {
+  const seen = [
+    ...POSTS.map((p) => p.messages),
+    ...Object.values(TEMPLATES).filter((t) => t !== TEMPLATES.fehlercodes).map((t) => t({ summary: 's', text: 't', todo: 'x', title: 'y' })),
+    ...Object.values(CHANNELS).map((c) => [c.name, c.topic, c.category]),
+    ...ROLES.map((r) => [r.name, r.purpose]),
+  ];
+  for (const x of seen) assert.doesNotMatch(JSON.stringify(x), /[äöüÄÖÜß]|Lizenz|Kanal|Schlüssel/, JSON.stringify(x).slice(0, 120));
 });
 
 test('Jeder Kanal mit Beitrag hat einen, jeder Beitrag einen Kanal', () => {

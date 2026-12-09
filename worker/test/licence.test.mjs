@@ -66,10 +66,10 @@ test('normalizeKey', async () => {
 test('TIERS values', async () => {
   const { TIERS } = await L();
   assert.deepEqual(TIERS, {
-    '1d': { label: '1 Tag', seconds: 86400, rank: 1 },
-    '3d': { label: '3 Tage', seconds: 259200, rank: 2 },
-    '1w': { label: '1 Woche', seconds: 604800, rank: 3 },
-    '1m': { label: '1 Monat', seconds: 2592000, rank: 4 },
+    '1d': { label: '1 Day', seconds: 86400, rank: 1 },
+    '3d': { label: '3 Days', seconds: 259200, rank: 2 },
+    '1w': { label: '1 Week', seconds: 604800, rank: 3 },
+    '1m': { label: '1 Month', seconds: 2592000, rank: 4 },
     lifetime: { label: 'Lifetime', seconds: null, rank: 5 },
   });
 });

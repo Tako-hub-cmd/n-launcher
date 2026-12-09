@@ -1,4 +1,5 @@
-// Registers /key and /lizenz (worker/commands.json) as guild commands of the Discord app.
+// Registers /key and /license (worker/commands.json) as guild commands of the Discord app.
+// Registering replaces the guild's command list, so the old /lizenz disappears with it.
 //
 //   node worker/scripts/register-commands.mjs [--env prod] [--ids-only]
 //
@@ -15,7 +16,7 @@ import { readDevVar, resolveChannel } from '../../discord/setup/lib.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKER_DIR = join(HERE, '..');
 const API = 'https://discord.com/api/v10';
-const COMMAND_NAMES = ['key', 'lizenz'];
+const COMMAND_NAMES = ['key', 'license'];
 
 // ---- pure parts ------------------------------------------------------------------------------
 

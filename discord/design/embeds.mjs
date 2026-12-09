@@ -1,11 +1,12 @@
 // Proposed bot posts for the Nexus Discord (redesign 2026-12), as Discord message objects.
 // Data only: nothing here talks to Discord. The setup script (discord/setup) or the Worker
-// resolves the placeholders below and sends the messages.
+// resolves the placeholders below and sends the messages. Everything members see is English.
 //
 // Placeholders (resolved by resolvePost with a ctx, see the test and the preview):
 //   {{e:nx_name}}      server emoji -> <:nx_name:id>
 //   {{#key}}           channel mention -> <#id>       (key from structure.mjs)
-//   {{@Role}}          role mention -> <@&id>         (only in `content`: mentions in embeds never ping)
+//   {{@Role}}          role mention -> <@&id>         (role name from structure.mjs ROLES; only in
+//                      `content`: mentions in embeds never ping)
 //   {{url:#key}}       channel link https://discord.com/channels/<guild>/<id> (link buttons)
 //   {{asset:path}}     image, path relative to discord/assets/export
 //                      (Discord: attachment://<file> or a hosted URL, see the proposal)
@@ -20,18 +21,21 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ERRORS_EN } from './errors.en.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The launcher's error codes. Their German texts stay with the launcher; Discord shows ERRORS_EN.
 export const CONTRACT = JSON.parse(readFileSync(join(HERE, '..', '..', 'loader', 'api', 'contract.json'), 'utf8'));
+export { ERRORS_EN };
 
 // --- visual system -----------------------------------------------------------------
 
 export const COLOR = {
-  accent: 0xE8202F,   // Markenrot: Einstieg, Kauf, Ankündigung, Ausfall, Fehlerantwort
-  graphite: 0x4E5058, // Nachschlagen: Regeln, FAQ, Fehlercodes, Download, Changelog, Support
-  white: 0xF2F2F4,    // Erfolg und „alles läuft"
-  amber: 0xE5B800,    // Störung, Warnung (wie im Launcher)
-  muted: 0x8A8A93,    // Wartung, geschlossen, erledigt
+  accent: 0xE8202F,   // brand red: getting started, buying, announcements, outages, error replies
+  graphite: 0x4E5058, // reference: rules, FAQ, error codes, download, changelog, support
+  white: 0xF2F2F4,    // success and "all systems running"
+  amber: 0xE5B800,    // degraded, warning (as in the launcher)
+  muted: 0x8A8A93,    // maintenance, closed, done
 };
 
 export const BRAND = {
@@ -47,8 +51,9 @@ const e = (name) => `{{e:${name}}}`;
 const ch = (key) => `{{#${key}}}`;
 const v = (name) => `{{var:${name}}}`;
 const lines = (...xs) => xs.filter(Boolean).join('\n');
-const rec = (code) => CONTRACT.error_codes[code].recommendation;
-const msg = (code) => CONTRACT.error_codes[code].message;
+const errorText = (code, texts = ERRORS_EN) => texts[code] ?? (() => { throw new Error(`errors.en.mjs: no English text for ${code}`); })();
+const rec = (code) => errorText(code).recommendation;
+const msg = (code) => errorText(code).message;
 
 const linkButton = (label, url, emoji) => ({ type: 2, style: 5, label, url, ...(emoji && { emoji: { name: emoji } }) });
 const button = (label, custom_id, style, emoji) => ({ type: 2, style, label, custom_id, ...(emoji && { emoji: { name: emoji } }) });
@@ -58,15 +63,15 @@ const row = (...components) => ({ type: 1, components });
 const STYLE = { main: 4, secondary: 2 };
 
 export const TIERS = [
-  { key: '1d', label: '1 Tag', span: '24 Stunden', emoji: 'nx_clock' },
-  { key: '3d', label: '3 Tage', span: '72 Stunden', emoji: 'nx_clock' },
-  { key: '1w', label: '1 Woche', span: '7 Tage', emoji: 'nx_clock' },
-  { key: '1m', label: '1 Monat', span: '30 Tage', emoji: 'nx_clock' },
-  { key: 'lifetime', label: 'Lifetime', span: 'unbegrenzt', emoji: 'nx_lifetime' },
+  { key: '1d', label: '1 Day', span: '24 hours', emoji: 'nx_clock' },
+  { key: '3d', label: '3 Days', span: '72 hours', emoji: 'nx_clock' },
+  { key: '1w', label: '1 Week', span: '7 days', emoji: 'nx_clock' },
+  { key: '1m', label: '1 Month', span: '30 days', emoji: 'nx_clock' },
+  { key: 'lifetime', label: 'Lifetime', span: 'unlimited', emoji: 'nx_lifetime' },
 ];
 
 // Prices set by the owner on 2026-12-09.
-export const PRICES = { '1d': '3 €', '3d': '6 €', '1w': '10 €', '1m': '18 €', lifetime: '60 €' };
+export const PRICES = { '1d': '€3', '3d': '€6', '1w': '€10', '1m': '€18', lifetime: '€60' };
 
 // Worst-case length of a text once its placeholders are resolved (20-digit IDs). pack() measures
 // with this, so a post split here still fits after the sender fills in real IDs and values.
@@ -115,60 +120,73 @@ export function embedChars(em) {
 function willkommen() {
   return pack([{
     color: COLOR.accent,
-    title: 'Willkommen bei Nexus',
-    description: 'Nexus ist der Launcher für deine DMA-Karte. Lizenz, Download und Support findest du hier, alles an einem Ort.',
+    title: 'Welcome to Nexus',
+    description: 'Nexus is the launcher for your DMA card. License, download and support all live here, in one place.',
     fields: [
-      { name: 'In vier Schritten startklar', value: lines(
-        `${e('nx_one')} **Regeln lesen** · ${ch('regeln')}`,
-        `${e('nx_two')} **Launcher laden** · ${ch('download')}`,
-        `${e('nx_three')} **Lizenz kaufen** · per Ticket in ${ch('tickets')}`,
-        `${e('nx_four')} **Einlösen** · im Launcher mit Discord anmelden, dann **Lizenz einlösen**`,
+      { name: 'Ready in four steps', value: lines(
+        `${e('nx_one')} **Read the rules** · accept them in ${ch('regeln')} to unlock the server`,
+        `${e('nx_two')} **Get the launcher** · ${ch('download')}`,
+        `${e('nx_three')} **Buy a license** · open a ticket in ${ch('tickets')}`,
+        `${e('nx_four')} **Redeem it** · sign in with Discord in the launcher, then **Redeem license**`,
       ) },
-      { name: 'Gut zu wissen', value: lines(
-        `${e('nx_info')} Der Launcher startet nur, solange du auf diesem Server bist.`,
-        `${e('nx_warn')} Das Team schreibt dir nie zuerst per DM. Solche Nachrichten sind Betrug.`,
+      { name: 'Good to know', value: lines(
+        `${e('nx_info')} The launcher only starts while you are a member of this server.`,
+        `${e('nx_warn')} The team never DMs you first. Messages like that are scams.`,
       ) },
-      { name: 'Hilfe', value: `${e('nx_support')} Erst ${ch('faq')} und ${ch('fehlercodes')} ansehen. Hilft das nicht, öffne ein Ticket in ${ch('tickets')}.` },
+      { name: 'Help', value: `${e('nx_support')} Check ${ch('faq')} and ${ch('fehlercodes')} first. Still stuck? Open a ticket in ${ch('tickets')}.` },
     ],
   }], {
-    area: 'Willkommen',
+    area: 'Welcome',
     files: ['headers/willkommen.png'],
     components: [row(
-      linkButton('Regeln', '{{url:#regeln}}', 'nx_rules'),
+      linkButton('Rules', '{{url:#regeln}}', 'nx_rules'),
       linkButton('Download', '{{url:#download}}', 'nx_download'),
-      linkButton('Lizenz kaufen', '{{url:#tickets}}', 'nx_cart'),
+      linkButton('Buy license', '{{url:#tickets}}', 'nx_cart'),
     )],
   });
 }
 
 const RULES_LICENCE = [
-  ['Mitgliedschaft ist Voraussetzung.', 'Der Launcher prüft bei jedem Start, ob du auf diesem Server bist. Ohne Mitgliedschaft startet er nicht (`E_GUILD_MISSING`).'],
-  ['Eine Lizenz, ein Gerät.', 'Die Lizenz ist an dein Discord-Konto und die Hardware-ID gebunden (`E_HWID_MISMATCH`). Gerätewechsel nur über ein Ticket, höchstens 2 in 30 Tagen (`E_HWID_QUOTA`).'],
-  ['Schlüssel nie teilen oder öffentlich posten.', 'Ein Schlüssel gilt einmal. Wer ihn zuerst einlöst, bindet ihn an sein Gerät; für dich ist er danach ungültig (`E_LICENCE_INVALID`).'],
-  ['Nur den offiziellen Launcher verwenden.', `Nur aus ${ch('download')} laden. Veränderte Dateien erkennt der Launcher beim Start (\`E_INTEGRITY\`), beschädigte Downloads an der Prüfsumme (\`E_CHECKSUM\`).`],
-  ['Kauf und Support laufen über Tickets.', `In ${ch('tickets')} sieht das Team Fehlercode, Log und Verlauf zusammen. Tokens und Hardware-ID sind im Log geschwärzt.`],
-  ['Gesperrte Konten klären das im Ticket.', `\`E_BANNED\`: ${msg('E_BANNED')} ${rec('E_BANNED')}`],
+  ['Membership is required.', 'The launcher checks on every start that you are on this server. Without membership it does not start (`E_GUILD_MISSING`).'],
+  ['One license, one device.', 'Your license is bound to your Discord account and your hardware ID (`E_HWID_MISMATCH`). Device changes only by ticket, at most 2 in 30 days (`E_HWID_QUOTA`).'],
+  ['Never share or post your key.', 'A key works once. Whoever redeems it first binds it to their device; after that it is invalid for you (`E_LICENCE_INVALID`).'],
+  ['Use the official launcher only.', `Download it only from ${ch('download')}. The launcher detects modified files on start (\`E_INTEGRITY\`) and broken downloads by their checksum (\`E_CHECKSUM\`).`],
+  ['Purchases and support go through tickets.', `In ${ch('tickets')} the team sees error code, log and history together. Tokens and hardware ID are redacted in the log.`],
+  ['Banned accounts are sorted out in a ticket.', `\`E_BANNED\`: ${msg('E_BANNED')} ${rec('E_BANNED')}`],
 ];
 const RULES_CONDUCT = [
-  ['Keine Werbung, kein Spam.', 'Keine fremden Einladungen, Shop-Links oder Kettennachrichten. Ungefragte DMs an Mitglieder sind meist Betrug, auch wenn sie nach Team aussehen.'],
-  ['Ein Ticket pro Anliegen, ohne Pings.', 'Das Team wird im Ticket automatisch erwähnt. Pings und doppelte Tickets beschleunigen nichts.'],
-  ['Keine Diskussion fremder Anbieter.', 'Keine Links, Vergleiche oder Angebote. Support gibt es hier nur für Nexus.'],
-  ['Verstöße per Ticket melden.', `Link zur Nachricht oder Screenshot in ein Ticket in ${ch('tickets')}, nicht im Kanal austragen.`],
+  ['No ads, no spam.', 'No invites to other servers, shop links or chain messages. Unsolicited DMs to members are almost always scams, even when they look like the team.'],
+  ['One ticket per issue, no pings.', 'The team is mentioned in your ticket automatically. Pings and duplicate tickets do not speed anything up.'],
+  ['No talk about other providers.', 'No links, comparisons or offers. Support here covers Nexus only.'],
+  ['Report violations by ticket.', `Put a message link or screenshot in a ticket in ${ch('tickets')} instead of arguing it out in the channel.`],
 ];
 
 // Rule text sits in the field name (plain text, no mentions or emojis there); the reason in the value.
+// The red button starts the verification (worker: verify:start -> captcha page -> Member role).
 function regeln() {
   let n = 0;
   const field = ([rule, why]) => ({ name: `${++n} · ${rule}`, value: `${e('nx_dot')} ${why}` });
   return pack([
     {
       color: COLOR.graphite,
-      title: 'Lizenz und Launcher',
-      description: 'Kurz und verbindlich. Wer dagegen verstößt, kann verwarnt oder vom Server ausgeschlossen werden. Ohne Mitgliedschaft startet der Launcher nicht.',
+      title: 'License and launcher',
+      description: 'Short and binding. Breaking them can get you warned or removed from the server. Without membership the launcher does not start.',
       fields: RULES_LICENCE.map(field),
     },
-    { color: COLOR.graphite, title: 'Miteinander', fields: RULES_CONDUCT.map(field) },
-  ], { area: 'Regeln', files: ['headers/regeln.png'] });
+    { color: COLOR.graphite, title: 'Community', fields: RULES_CONDUCT.map(field) },
+    {
+      color: COLOR.accent,
+      title: 'Unlock the server',
+      description: lines(
+        `${e('nx_shield')} Press **Accept rules & verify** below. You get a private link to a short captcha.`,
+        `${e('nx_ok')} Pass it and every channel opens up: download, FAQ, tickets and the community.`,
+      ),
+    },
+  ], {
+    area: 'Rules',
+    files: ['headers/regeln.png'],
+    components: [row(button('Accept rules & verify', 'verify:start', STYLE.main, 'nx_shield'))],
+  });
 }
 
 function faq() {
@@ -176,83 +194,83 @@ function faq() {
   return pack([
     {
       color: COLOR.graphite,
-      title: 'Kauf und Lizenz',
-      description: `Die häufigsten Fragen, kurz beantwortet. Fehlercodes stehen gesammelt in ${ch('fehlercodes')}.`,
+      title: 'Buying and licenses',
+      description: `The most common questions, answered briefly. Every error code is listed in ${ch('fehlercodes')}.`,
       fields: [
-        q('Wie kaufe ich eine Lizenz?',
-          `Öffne in ${ch('tickets')} ein Ticket und wähle **Lizenz kaufen**. Das Team klärt dort die Bezahlung und schickt dir den Schlüssel ins Ticket.`,
-          `Laufzeiten und Preise stehen in ${ch('tickets')}.`),
-        q('Welche Laufzeiten gibt es?',
-          '1 Tag, 3 Tage, 1 Woche, 1 Monat (30 Tage) und Lifetime. Die Laufzeit beginnt beim Einlösen, nicht beim Kauf.',
-          'Ein weiterer Schlüssel verlängert eine laufende Lizenz.'),
-        q('Wie löse ich meinen Schlüssel ein?',
-          'Im Launcher unter **Lizenz einlösen**, Format `XXXX-XXXX-XXXX`. Die Lizenz wird an dein Discord-Konto und dein Gerät gebunden.',
-          'Ein Schlüssel gilt genau einmal. Teile ihn nicht.'),
-        q('Mein Schlüssel wird abgelehnt.',
-          '`E_LICENCE_INVALID`: ungültig oder schon eingelöst. `E_LICENCE_EXPIRED`: Laufzeit vorbei. `E_LICENCE_REVOKED`: Lizenz gesperrt.',
-          `${rec('E_LICENCE_INVALID')} Bei abgelaufener Lizenz: ${rec('E_LICENCE_EXPIRED')}`),
-        q('Lizenz an anderes Gerät gebunden.',
-          'Die Lizenz gilt auf dem Gerät, auf dem du sie eingelöst hast. Nur ein SHA-256-Hash der Hardware-ID verlässt dein Gerät (`E_HWID_MISMATCH`).',
-          `Gerätewechsel per Ticket in ${ch('tickets')}, höchstens 2 in 30 Tagen.`),
+        q('How do I buy a license?',
+          `Open a ticket in ${ch('tickets')} and pick **Buy license**. The team sorts out payment there and sends your key into the ticket.`,
+          `Durations and prices are listed in ${ch('tickets')}.`),
+        q('Which durations are there?',
+          '1 day, 3 days, 1 week, 1 month (30 days) and lifetime. The clock starts when you redeem, not when you buy.',
+          'Another key extends a running license.'),
+        q('How do I redeem my key?',
+          'In the launcher under **Redeem license**, format `XXXX-XXXX-XXXX`. The license is bound to your Discord account and your device.',
+          'A key works exactly once. Do not share it.'),
+        q('My key is rejected.',
+          '`E_LICENCE_INVALID`: invalid or already redeemed. `E_LICENCE_EXPIRED`: the license ran out. `E_LICENCE_REVOKED`: the license was revoked.',
+          `${rec('E_LICENCE_INVALID')} If it expired: ${rec('E_LICENCE_EXPIRED')}`),
+        q('License bound to another device.',
+          'The license works on the device you redeemed it on. Only a SHA-256 hash of the hardware ID leaves your device (`E_HWID_MISMATCH`).',
+          `Device changes by ticket in ${ch('tickets')}, at most 2 in 30 days.`),
       ],
     },
     {
       color: COLOR.graphite,
-      title: 'Anmeldung',
+      title: 'Sign-in',
       fields: [
-        q('„Kein Mitglied des Discord-Servers"',
-          'Der Launcher prüft beim Start deine Mitgliedschaft, danach alle 5 Sekunden für höchstens 5 Minuten (`E_GUILD_MISSING`, `E_GUILD_TIMEOUT`).',
-          'Server beitreten und den Launcher offen lassen. Nach 5 Minuten neu starten.'),
-        q('Die Anmeldung bricht ab.',
-          'Die Anmeldung im Browser muss in 120 Sekunden fertig sein (`E_AUTH_TIMEOUT`). `E_AUTH_STATE` heißt, die Antwort gehörte nicht zu deinem Versuch.',
+        q('"Not a member of the Discord server"',
+          'The launcher checks your membership on start, then every 5 seconds for up to 5 minutes (`E_GUILD_MISSING`, `E_GUILD_TIMEOUT`).',
+          'Join the server and keep the launcher open. After 5 minutes, restart it.'),
+        q('Sign-in stops halfway.',
+          'The sign-in in your browser has to finish within 120 seconds (`E_AUTH_TIMEOUT`). `E_AUTH_STATE` means the reply did not belong to your attempt.',
           rec('E_AUTH_STATE')),
-        q('Ich werde abgemeldet.',
-          'Eine Sitzung gilt 15 Minuten ab der letzten Verlängerung (`E_TOKEN_EXPIRED`).',
+        q('I keep getting signed out.',
+          'A session lasts 15 minutes from its last renewal (`E_TOKEN_EXPIRED`).',
           rec('E_TOKEN_EXPIRED')),
       ],
     },
     {
       color: COLOR.graphite,
-      title: 'Hardware und Dateien',
+      title: 'Hardware and files',
       fields: [
-        q('Welche DMA-Karte brauche ich?',
-          'Jede Karte, die die Vorprüfung des Launchers besteht: FTDI-Treiber, LeechCore, FPGA und die erwartete Firmware.',
-          `Vor dem Kauf im Ticket nachfragen, mit Modell der Karte.`),
-        q('Die Vorprüfung schlägt fehl.',
-          '`E_DMA_NOT_FOUND`: Karte nicht gefunden. `E_FPGA_INIT`: FPGA startet nicht. Die Vorprüfung nennt den ersten Schritt, der scheitert.',
+        q('Which DMA card do I need?',
+          'Any card that passes the launcher\'s pre-check: FTDI driver, LeechCore, FPGA and the expected firmware.',
+          'Ask in a ticket before you buy, with your card model.'),
+        q('The pre-check fails.',
+          '`E_DMA_NOT_FOUND`: card not found. `E_FPGA_INIT`: the FPGA does not start. The pre-check names the first step that fails.',
           rec('E_FPGA_INIT')),
-        q('Firmware-Version stimmt nicht überein.',
-          '`E_FW_MISMATCH`: Die Firmware passt nicht zur erwarteten Version. `E_FW_FLASH`: Aktualisieren fehlgeschlagen.',
+        q('Firmware version does not match.',
+          '`E_FW_MISMATCH`: the firmware is not the expected version. `E_FW_FLASH`: updating it failed.',
           rec('E_FW_MISMATCH')),
-        q('Download oder Start bricht mit Prüffehler ab.',
-          '`E_CHECKSUM`: Download beschädigt. `E_INTEGRITY`: Dateien des Launchers wurden verändert.',
-          `${rec('E_CHECKSUM')} Bei \`E_INTEGRITY\`: ${rec('E_INTEGRITY')}`),
+        q('Download or start fails a check.',
+          '`E_CHECKSUM`: the download is broken. `E_INTEGRITY`: launcher files were modified.',
+          `${rec('E_CHECKSUM')} For \`E_INTEGRITY\`: ${rec('E_INTEGRITY')}`),
       ],
     },
     {
       color: COLOR.graphite,
       title: 'Support',
       fields: [
-        q('Wie erreiche ich das Team?',
-          'Nur per Ticket: Dort sieht das Team Fehlercode, Log und Verlauf zusammen.',
-          `Ticket in ${ch('tickets')} öffnen, **Support** wählen, Code und Log anhängen.`),
+        q('How do I reach the team?',
+          'By ticket only: there the team sees error code, log and history together.',
+          `Open a ticket in ${ch('tickets')}, pick **Support** and attach the code and your log.`),
       ],
     },
   ], { area: 'FAQ', files: ['headers/faq.png'] });
 }
 
 export const ERROR_GROUPS = [
-  ['Anmeldung', /^E_(AUTH_|TOKEN_|GUILD_)/],
-  ['Lizenz und Gerät', /^E_(LICENCE_|HWID_|BANNED)/],
+  ['Sign-in', /^E_(AUTH_|TOKEN_|GUILD_)/],
+  ['License and device', /^E_(LICENCE_|HWID_|BANNED)/],
   ['Hardware', /^E_(DMA_|FPGA_|FW_)/],
-  ['Download und Dateien', /^E_(CHECKSUM|INTEGRITY)/],
-  ['Allgemein', /./],
+  ['Download and files', /^E_(CHECKSUM|INTEGRITY)/],
+  ['General', /./],
 ];
 export const HIDDEN_CODES = new Set(['E_NOT_IMPLEMENTED']);
 
-// Generated from loader/api/contract.json, like the current #fehlercodes post.
-function fehlercodes(contract = CONTRACT) {
-  const codes = Object.entries(contract.error_codes).filter(([code]) => !HIDDEN_CODES.has(code));
+// The codes come from loader/api/contract.json, the English texts from errors.en.mjs.
+function fehlercodes(contract = CONTRACT, texts = ERRORS_EN) {
+  const codes = Object.keys(contract.error_codes).filter((code) => !HIDDEN_CODES.has(code)).map((code) => [code, errorText(code, texts)]);
   const taken = new Set();
   const groups = [];
   for (const [title, re] of ERROR_GROUPS) {
@@ -270,36 +288,42 @@ function fehlercodes(contract = CONTRACT) {
     {
       color: COLOR.graphite,
       description: lines(
-        `${e('nx_fail')} Jeder Fehler im Launcher hat einen Code. Such ihn hier, darunter steht der nächste Schritt.`,
-        `${e('nx_ticket')} Hilft das nicht: Ticket in ${ch('tickets')}, mit Code und Log.`,
+        `${e('nx_fail')} Every launcher error has a code. Find yours here; the next step is right below it.`,
+        `${e('nx_ticket')} Still stuck? Open a ticket in ${ch('tickets')} with the code and your log.`,
       ),
     },
     ...groups,
-  ], { area: 'Fehlercodes', files: ['headers/fehlercodes.png'] });
+  ], { area: 'Error codes', files: ['headers/fehlercodes.png'] });
 }
 
 function tickets() {
   return pack([{
     color: COLOR.accent,
-    title: 'Lizenz kaufen oder Hilfe bekommen',
-    description: 'Drück auf **Ticket öffnen** und wähle, worum es geht. Es entsteht ein privater Thread, den nur du und das Team sehen. Pro Art ist ein Ticket gleichzeitig offen.',
+    title: 'Buy a license or get help',
+    description: 'Press **Open ticket** and pick what it is about. You get a private thread that only you and the team can see. One ticket per type can be open at a time.',
     fields: [
       ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${t.span}\n${e('nx_euro')} **${PRICES[t.key]}**`, inline: true })),
-      { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel\n${e('nx_star')} Restzeit bleibt`, inline: true },
-      { name: 'So läuft der Kauf', value: lines(
-        `${e('nx_one')} Ticket öffnen, **Lizenz kaufen** wählen, Laufzeit nennen`,
-        `${e('nx_two')} Bezahlung mit dem Team im Ticket klären`,
-        `${e('nx_three')} Dein Schlüssel kommt ins Ticket`,
-        `${e('nx_four')} Im Launcher einlösen, erst dann startet die Laufzeit`,
+      { name: 'Extend', value: `${e('nx_licence')} another key\n${e('nx_star')} remaining time is kept`, inline: true },
+      { name: 'How buying works', value: lines(
+        `${e('nx_one')} Open a ticket, pick **Buy license**, name the duration`,
+        `${e('nx_two')} Sort out payment with the team in the ticket`,
+        `${e('nx_three')} Your key arrives in the ticket`,
+        `${e('nx_four')} Redeem it in the launcher; only then does the clock start`,
       ) },
-      { name: 'Support', value: `${e('nx_support')} Wähle **Support**, nenne den Fehlercode und häng dein Log an. Die Codes stehen in ${ch('fehlercodes')}.` },
+      { name: 'Support', value: `${e('nx_support')} Pick **Support**, give the error code and attach your log. All codes are listed in ${ch('fehlercodes')}.` },
     ],
   }], {
     area: 'Tickets',
     files: ['headers/tickets.png'],
-    components: [row(button('Ticket öffnen', 'ticket:open', STYLE.main, 'nx_ticket'))],
+    components: [row(button('Open ticket', 'ticket:open', STYLE.main, 'nx_ticket'))],
   });
 }
+
+const REQUIREMENTS = () => lines(
+  `${e('nx_device')} Windows 10 or 11, 64-bit`,
+  `${e('nx_dma')} A DMA card that passes the pre-check (${ch('faq')})`,
+  `${e('nx_key')} A license key from ${ch('tickets')}`,
+);
 
 function download({ version = v('version'), released = v('released'), size = v('size'), sha256 = v('sha256'), url = v('download_url'), prices = PRICES } = {}) {
   const price = (k) => prices[k] ?? v(`price_${k}`);
@@ -307,34 +331,30 @@ function download({ version = v('version'), released = v('released'), size = v('
     {
       color: COLOR.graphite,
       title: `Nexus Launcher ${version}`,
-      description: 'Lade den Launcher nur hier. Er prüft beim Start seine Dateien (`E_INTEGRITY`) und jeden Download (`E_CHECKSUM`).',
+      description: 'Only download the launcher here. On start it checks its own files (`E_INTEGRITY`) and every download (`E_CHECKSUM`).',
       fields: [
         { name: 'Version', value: version, inline: true },
-        { name: 'Veröffentlicht', value: `<t:${released}:D>`, inline: true },
-        { name: 'Größe', value: size, inline: true },
+        { name: 'Released', value: `<t:${released}:D>`, inline: true },
+        { name: 'Size', value: size, inline: true },
         { name: 'SHA-256', value: `\`${sha256}\`` },
-        { name: 'Voraussetzungen', value: lines(
-          `${e('nx_device')} Windows 10 oder 11, 64 Bit`,
-          `${e('nx_dma')} DMA-Karte, die die Vorprüfung besteht (${ch('faq')})`,
-          `${e('nx_key')} Lizenzschlüssel aus ${ch('tickets')}`,
-        ) },
+        { name: 'Requirements', value: REQUIREMENTS() },
       ],
     },
     {
       color: COLOR.accent,
-      title: 'Lizenzen und Preise',
-      description: `Die Laufzeit startet beim Einlösen. Kauf per Ticket in ${ch('tickets')}.`,
+      title: 'Licenses and prices',
+      description: `The clock starts when you redeem. Buy by ticket in ${ch('tickets')}.`,
       fields: [
         ...TIERS.map((t) => ({ name: t.label, value: `${e('nx_euro')} **${price(t.key)}**`, inline: true })),
-        { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
+        { name: 'Extend', value: `${e('nx_licence')} another key`, inline: true },
       ],
     },
   ], {
     area: 'Download',
     files: ['headers/download.png'],
     components: [row(
-      linkButton('Herunterladen', url, 'nx_download'),
-      linkButton('Lizenz kaufen', '{{url:#tickets}}', 'nx_cart'),
+      linkButton('Download', url, 'nx_download'),
+      linkButton('Buy license', '{{url:#tickets}}', 'nx_cart'),
     )],
   });
 }
@@ -345,71 +365,67 @@ function downloadSoon({ prices = PRICES } = {}) {
   return pack([
     {
       color: COLOR.graphite,
-      title: 'Nexus Launcher · bald verfügbar',
+      title: 'Nexus Launcher · coming soon',
       description: lines(
-        'Der Launcher erscheint hier, mit Version, Prüfsumme und Download-Knopf. Lade ihn später nur aus diesem Kanal.',
+        'The launcher will appear here, with version, checksum and a download button. Only ever download it from this channel.',
         '',
-        `${e('nx_bell')} Wähle im Onboarding **Benachrichtige mich**, dann erfährst du es zuerst.`,
+        `${e('nx_bell')} Pick **Notify me** in onboarding and you will be the first to know.`,
       ),
       fields: [
-        { name: 'Voraussetzungen', value: lines(
-          `${e('nx_device')} Windows 10 oder 11, 64 Bit`,
-          `${e('nx_dma')} DMA-Karte, die die Vorprüfung besteht (${ch('faq')})`,
-          `${e('nx_key')} Lizenzschlüssel aus ${ch('tickets')}`,
-        ) },
+        { name: 'Requirements', value: REQUIREMENTS() },
       ],
     },
     {
       color: COLOR.accent,
-      title: 'Lizenzen und Preise',
-      description: `Die Laufzeit startet beim Einlösen. Kauf per Ticket in ${ch('tickets')}.`,
+      title: 'Licenses and prices',
+      description: `The clock starts when you redeem. Buy by ticket in ${ch('tickets')}.`,
       fields: [
         ...TIERS.map((t) => ({ name: t.label, value: `${e('nx_euro')} **${prices[t.key]}**`, inline: true })),
-        { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
+        { name: 'Extend', value: `${e('nx_licence')} another key`, inline: true },
       ],
     },
   ], {
     area: 'Download',
     files: ['headers/download.png'],
-    components: [row(linkButton('Lizenz kaufen', '{{url:#tickets}}', 'nx_cart'))],
+    components: [row(linkButton('Buy license', '{{url:#tickets}}', 'nx_cart'))],
   });
 }
 
 // --- status: one pinned board (edited in place) and an incident template -----------
 
 export const STATE = {
-  ok:     { emoji: 'nx_ok',   label: 'läuft',        color: COLOR.white },
-  warn:   { emoji: 'nx_warn', label: 'gestört',      color: COLOR.amber },
-  down:   { emoji: 'nx_fail', label: 'ausgefallen',  color: COLOR.accent },
-  maint:  { emoji: 'nx_fix',  label: 'Wartung',      color: COLOR.muted },
-  patch:  { emoji: 'nx_patch', label: 'Spiel-Update wird geprüft', color: COLOR.amber },
+  ok:     { emoji: 'nx_ok',   label: 'running',     color: COLOR.white },
+  warn:   { emoji: 'nx_warn', label: 'degraded',    color: COLOR.amber },
+  down:   { emoji: 'nx_fail', label: 'down',        color: COLOR.accent },
+  maint:  { emoji: 'nx_fix',  label: 'maintenance', color: COLOR.muted },
+  patch:  { emoji: 'nx_patch', label: 'checking game update', color: COLOR.amber },
 };
 const RANK = ['ok', 'maint', 'patch', 'warn', 'down'];
 
 export const STATUS_COMPONENTS = [
-  ['login', 'Anmeldung'],
-  ['licence', 'Lizenzserver'],
+  ['login', 'Sign-in'],
+  ['licence', 'License server'],
   ['download', 'Download'],
-  ['game', 'Spiel-Version'],
+  ['game', 'Game version'],
 ];
 
-function statusBoard({ states = {}, checked = v('checked'), note = null, version = v('version'), maintenance = 'keine geplant' } = {}) {
-  const st = (k) => (k === 'game' && (states[k] ?? 'ok') === 'ok' ? { ...STATE.ok, label: 'freigegeben' } : STATE[states[k] ?? 'ok']);
+function statusBoard({ states = {}, checked = v('checked'), note = null, version = v('version'), maintenance = 'none planned' } = {}) {
+  const st = (k) => (k === 'game' && (states[k] ?? 'ok') === 'ok' ? { ...STATE.ok, label: 'approved' } : STATE[states[k] ?? 'ok']);
   const worst = STATUS_COMPONENTS.map(([k]) => states[k] ?? 'ok').sort((a, b) => RANK.indexOf(b) - RANK.indexOf(a))[0];
-  const title = worst === 'ok' ? 'Alle Dienste laufen' : worst === 'maint' ? 'Wartung' : 'Eingeschränkt';
+  const title = worst === 'ok' ? 'All systems running' : worst === 'maint' ? 'Maintenance' : 'Limited service';
   return pack([{
     color: STATE[worst].color,
     title,
-    description: lines(note, `Stand: <t:${checked}:R>. Störungen und Spiel-Updates melden wir hier und in ${ch('ankuendigungen')}.`),
+    description: lines(note, `Checked <t:${checked}:R>. We post outages and game updates here and in ${ch('ankuendigungen')}.`),
     fields: [
       ...STATUS_COMPONENTS.map(([k, name]) => ({ name, value: `${e(st(k).emoji)} ${st(k).label}`, inline: true })),
       { name: 'Launcher', value: `${e('nx_loader')} ${version}`, inline: true },
-      { name: 'Wartung', value: `${e('nx_fix')} ${maintenance}`, inline: true },
+      { name: 'Maintenance', value: `${e('nx_fix')} ${maintenance}`, inline: true },
     ],
   }], { area: 'Status', files: ['headers/status.png'] });
 }
 
-function incident({ state = 'warn', component = 'Anmeldung', since = v('since'), next = v('next_update'), text, todo } = {}) {
+function incident({ state = 'warn', component = 'Sign-in', since = v('since'), next = v('next_update'), text, todo } = {}) {
   const s = STATE[state];
   return pack([{
     color: s.color,
@@ -417,12 +433,12 @@ function incident({ state = 'warn', component = 'Anmeldung', since = v('since'),
     title: `${s.label[0].toUpperCase()}${s.label.slice(1)}: ${component}`,
     description: text,
     fields: [
-      { name: 'Seit', value: `<t:${since}:t>`, inline: true },
-      { name: 'Nächstes Update', value: `<t:${next}:R>`, inline: true },
-      { name: 'Was du tun kannst', value: `${e('nx_arrow')} ${todo}` },
+      { name: 'Since', value: `<t:${since}:t>`, inline: true },
+      { name: 'Next update', value: `<t:${next}:R>`, inline: true },
+      { name: 'What you can do', value: `${e('nx_arrow')} ${todo}` },
     ],
     timestamp: v('now_iso'),
-  }], { area: 'Status', content: '{{@Benachrichtigungen}}' });
+  }], { area: 'Status', content: '{{@Notifications}}' });
 }
 
 // --- recurring templates ------------------------------------------------------------
@@ -434,16 +450,16 @@ function changelog({ version = v('version'), date = v('released'), summary, adde
     author: author(),
     title: `Version ${version}`,
     description: [
-      `${summary}\nVeröffentlicht <t:${date}:D>.`,
-      section('nx_new', 'Neu', added),
-      section('nx_changelog', 'Geändert', changed),
-      section('nx_fix', 'Behoben', fixed),
+      `${summary}\nReleased <t:${date}:D>.`,
+      section('nx_new', 'New', added),
+      section('nx_changelog', 'Changed', changed),
+      section('nx_fix', 'Fixed', fixed),
     ].filter(Boolean).join('\n\n'),
     timestamp: v('now_iso'),
   }], {
     area: 'Changelog',
-    content: '{{@Benachrichtigungen}}',
-    components: [row(linkButton('Zum Download', '{{url:#download}}', 'nx_download'))],
+    content: '{{@Notifications}}',
+    components: [row(linkButton('Go to download', '{{url:#download}}', 'nx_download'))],
   });
 }
 
@@ -457,8 +473,8 @@ function ankuendigung({ title, text, fields = [], button: btn = null } = {}) {
     thumbnail: { url: BRAND.thumb },
     timestamp: v('now_iso'),
   }], {
-    area: 'Ankündigung',
-    content: '{{@Benachrichtigungen}}',
+    area: 'Announcement',
+    content: '{{@Notifications}}',
     ...(btn && { components: [row(btn)] }),
   });
 }
@@ -468,111 +484,111 @@ function ankuendigung({ title, text, fields = [], button: btn = null } = {}) {
 function ticketKind() {
   return pack([{
     color: COLOR.graphite,
-    title: 'Worum geht es?',
-    description: 'Wähle die Art. Pro Art ist ein Ticket gleichzeitig offen; ein bestehendes Ticket öffnen wir dir statt eines neuen.',
+    title: 'What is it about?',
+    description: 'Pick the type. One ticket per type can be open at a time; if you already have one, we open that one instead of a new one.',
   }], {
     area: 'Tickets',
     components: [row(
-      button('Lizenz kaufen', 'ticket:kind:lizenz', STYLE.main, 'nx_cart'),
+      button('Buy license', 'ticket:kind:lizenz', STYLE.main, 'nx_cart'),
       button('Support', 'ticket:kind:support', STYLE.secondary, 'nx_support'),
     )],
   });
 }
 
-const closeRow = () => [row(button('Ticket schließen', 'ticket:close', STYLE.secondary, 'nx_lock'))];
+const closeRow = () => [row(button('Close ticket', 'ticket:close', STYLE.secondary, 'nx_lock'))];
 
 function ticketLizenz() {
   return pack([{
     color: COLOR.accent,
-    title: 'Lizenz-Ticket',
-    description: `Hallo ${v('user')}, danke für dein Interesse. Das Team meldet sich hier im Ticket.`,
+    title: 'License ticket',
+    description: `Hi ${v('user')}, thanks for your interest. The team will reply here in this ticket.`,
     thumbnail: { url: BRAND.thumb },
     fields: [
-      { name: 'Bitte nennen', value: `${e('nx_clock')} Gewünschte Laufzeit: 1 Tag, 3 Tage, 1 Woche, 1 Monat oder Lifetime` },
-      { name: 'Danach', value: lines(
-        `${e('nx_arrow')} Das Team klärt mit dir die Bezahlung.`,
-        `${e('nx_key')} Dein Schlüssel kommt hier ins Ticket. Einlösen im Launcher unter **Lizenz einlösen**.`,
+      { name: 'Please tell us', value: `${e('nx_clock')} The duration you want: ${TIERS.map((t) => t.label.toLowerCase()).join(', ').replace(/, ([^,]+)$/, ' or $1')}` },
+      { name: 'What happens next', value: lines(
+        `${e('nx_arrow')} The team sorts out payment with you.`,
+        `${e('nx_key')} Your key arrives here in the ticket. Redeem it in the launcher under **Redeem license**.`,
       ) },
     ],
-  }], { area: 'Lizenz-Ticket', content: '{{@Team}} {{@Admin}}', components: closeRow() });
+  }], { area: 'License ticket', content: '{{@Team}} {{@Admin}}', components: closeRow() });
 }
 
 function ticketSupport() {
   return pack([{
     color: COLOR.graphite,
-    title: 'Support-Ticket',
-    description: `Hallo ${v('user')}, beschreib kurz, was passiert. Damit es schnell geht, häng bitte an:`,
+    title: 'Support ticket',
+    description: `Hi ${v('user')}, tell us briefly what happens. To speed things up, please attach:`,
     fields: [
-      { name: 'Für die Diagnose', value: lines(
-        `${e('nx_fail')} Fehlercode aus dem Launcher, z. B. \`E_FPGA_INIT\``,
-        `${e('nx_log')} Log-Datei des Launchers. Tokens und Hardware-ID sind darin geschwärzt.`,
-        `${e('nx_device')} Was du zuletzt geändert hast: Gerät, Firmware, Windows-Update`,
+      { name: 'For the diagnosis', value: lines(
+        `${e('nx_fail')} The error code from the launcher, e.g. \`E_FPGA_INIT\``,
+        `${e('nx_log')} The launcher's log file. Tokens and hardware ID are redacted in it.`,
+        `${e('nx_device')} What you changed last: device, firmware, Windows update`,
       ) },
     ],
-  }], { area: 'Support-Ticket', content: '{{@Team}}', components: closeRow() });
+  }], { area: 'Support ticket', content: '{{@Team}}', components: closeRow() });
 }
 
 function ticketClosed() {
   return pack([{
     color: COLOR.muted,
-    title: 'Ticket geschlossen',
-    description: `Geschlossen von ${v('user')}. Der Thread ist archiviert. Neues Anliegen: ${ch('tickets')}.`,
+    title: 'Ticket closed',
+    description: `Closed by ${v('user')}. The thread is archived. Something new? ${ch('tickets')}.`,
   }], { area: 'Tickets' });
 }
 
 function ticketExists() {
   return pack([{
     color: COLOR.graphite,
-    description: `${e('nx_info')} Du hast schon ein offenes Ticket dieser Art: ${v('thread')}`,
+    description: `${e('nx_info')} You already have an open ticket of this type: ${v('thread')}`,
   }], { area: 'Tickets' });
 }
 
-function keyCreated({ tier = '1 Monat', keys = ['ABCD-2345-EFGH', 'JKLM-6789-NPQR', 'STUV-WXYZ-2345'], note = v('note') } = {}) {
+function keyCreated({ tier = '1 Month', keys = ['ABCD-2345-EFGH', 'JKLM-6789-NPQR', 'STUV-WXYZ-2345'], note = v('note') } = {}) {
   return pack([{
     color: COLOR.white,
-    title: keys.length === 1 ? 'Schlüssel erstellt' : `${keys.length} Schlüssel erstellt`,
+    title: keys.length === 1 ? 'Key created' : `${keys.length} keys created`,
     description: lines(
-      `${e('nx_ok')} Stufe **${tier}**. Nur jetzt im Klartext sichtbar, gespeichert ist nur ein Hash.`,
+      `${e('nx_ok')} Tier **${tier}**. Shown in plain text only now; only a hash is stored.`,
       '```',
       ...keys,
       '```',
     ),
-    fields: [{ name: 'Notiz', value: note }],
-  }], { area: 'Lizenzverwaltung' });
+    fields: [{ name: 'Note', value: note }],
+  }], { area: 'License admin' });
 }
 
 function licenceInfo() {
   return pack([{
     color: COLOR.graphite,
-    title: 'Lizenz',
-    description: `${e('nx_licence')} Konto ${v('user')}`,
+    title: 'License',
+    description: `${e('nx_licence')} Account ${v('user')}`,
     fields: [
-      { name: 'Stufe', value: '1 Monat', inline: true },
-      { name: 'Läuft ab', value: `<t:${v('expires')}:R>`, inline: true },
-      { name: 'Status', value: `${e('nx_ok')} aktiv`, inline: true },
-      { name: 'Gerät', value: `${e('nx_device')} gebunden`, inline: true },
-      { name: 'Gerätewechsel', value: '1 von 2 in 30 Tagen', inline: true },
-      { name: 'Eingelöst', value: `<t:${v('redeemed')}:D>`, inline: true },
+      { name: 'Tier', value: '1 Month', inline: true },
+      { name: 'Expires', value: `<t:${v('expires')}:R>`, inline: true },
+      { name: 'Status', value: `${e('nx_ok')} active`, inline: true },
+      { name: 'Device', value: `${e('nx_device')} bound`, inline: true },
+      { name: 'Device changes', value: '1 of 2 in 30 days', inline: true },
+      { name: 'Redeemed', value: `<t:${v('redeemed')}:D>`, inline: true },
     ],
-  }], { area: 'Lizenzverwaltung' });
+  }], { area: 'License admin' });
 }
 
 function noPermission() {
   return pack([{
     color: COLOR.accent,
-    description: `${e('nx_fail')} Keine Berechtigung. Dieser Befehl ist der Admin-Rolle vorbehalten.`,
-  }], { area: 'Lizenzverwaltung' });
+    description: `${e('nx_fail')} No permission. This command is reserved for the Admin role.`,
+  }], { area: 'License admin' });
 }
 
 function hwidQuota() {
   return pack([{
     color: COLOR.amber,
-    title: 'Gerätewechsel nicht möglich',
+    title: 'Device change not possible',
     description: lines(
-      `${e('nx_warn')} \`E_HWID_QUOTA\`: ${msg('E_HWID_QUOTA')} Dieses Konto hatte schon 2 Wechsel in 30 Tagen.`,
-      `${e('nx_arrow')} Mit \`erzwingen:ja\` setzt du trotzdem zurück; das wird als erzwungen gezählt.`,
+      `${e('nx_warn')} \`E_HWID_QUOTA\`: ${msg('E_HWID_QUOTA')} This account already had 2 changes in 30 days.`,
+      `${e('nx_arrow')} With \`force: True\` you reset anyway; it is counted as forced.`,
     ),
-  }], { area: 'Lizenzverwaltung' });
+  }], { area: 'License admin' });
 }
 
 // --- all posts ----------------------------------------------------------------------------
@@ -580,54 +596,54 @@ function hwidQuota() {
 // Example data for the templates, so the preview and the limit tests see realistic sizes.
 const EXAMPLE = {
   download: {
-    version: '1.1.0', released: '1796774400', size: '84,2 MB',
+    version: '1.1.0', released: '1796774400', size: '84.2 MB',
     sha256: '3f9a1c0e7b2d4f6a8c1e3b5d7f9a2c4e6b8d0f1a3c5e7b9d2f4a6c8e0b1d3f5a',
     url: 'https://example.invalid/nexus-launcher-1.1.0.exe',
   },
   changelog: {
     version: '1.1.0', date: '1796774400',
-    summary: 'Lizenzen laufen jetzt über echte Schlüssel und Tickets.',
-    added: ['Lizenz direkt aus dem Launcher anfragen: öffnet ein Ticket in Discord', 'Restlaufzeit auf dem Startbildschirm, Lifetime als „unbegrenzt"'],
-    changed: ['Wer eine laufende Lizenz hat, überspringt den Schlüssel-Bildschirm'],
-    fixed: ['Abgelaufene Lizenz wird klar gemeldet statt als ungültiger Schlüssel'],
+    summary: 'Licenses now run on real keys and tickets.',
+    added: ['Request a license straight from the launcher: it opens a ticket in Discord', 'Remaining time on the start screen, lifetime shown as "unlimited"'],
+    changed: ['With a running license you skip the key screen'],
+    fixed: ['An expired license is now reported as expired instead of as an invalid key'],
   },
   incident: {
-    state: 'warn', component: 'Anmeldung',
-    text: 'Anmeldungen über Discord schlagen teilweise fehl (`E_AUTH_CODE`). Bereits angemeldete Nutzer sind nicht betroffen. Wir sind dran.',
-    todo: 'Launcher offen lassen und in 10 Minuten erneut anmelden.',
+    state: 'warn', component: 'Sign-in',
+    text: 'Some Discord sign-ins fail (`E_AUTH_CODE`). Users who are already signed in are not affected. We are on it.',
+    todo: 'Keep the launcher open and sign in again in 10 minutes.',
   },
   ankuendigung: {
-    title: 'Lizenzen jetzt per Ticket',
-    text: 'Ab sofort kaufst du Lizenzen direkt hier auf dem Server. Ein Klick in #tickets öffnet ein privates Ticket, das Team schickt dir den Schlüssel dorthin.'
+    title: 'Licenses now by ticket',
+    text: 'From now on you buy licenses right here on the server. One click in #tickets opens a private ticket, and the team sends your key there.'
       .replace('#tickets', ch('tickets')),
     fields: [
-      { name: 'Laufzeiten', value: TIERS.map((t) => t.label).join(' · ') },
-      { name: 'Aus dem Launcher', value: `${e('nx_loader')} Ohne Schlüssel führt dich der Launcher mit einem Klick zu deinem Ticket.` },
+      { name: 'Durations', value: TIERS.map((t) => t.label).join(' · ') },
+      { name: 'From the launcher', value: `${e('nx_loader')} Without a key, the launcher takes you to your ticket in one click.` },
     ],
-    button: linkButton('Zu den Tickets', '{{url:#tickets}}', 'nx_ticket'),
+    button: linkButton('Go to tickets', '{{url:#tickets}}', 'nx_ticket'),
   },
 };
 
 export const POSTS = [
-  { key: 'willkommen', channel: 'willkommen', kind: 'pinned', purpose: 'Erster Kanal: was Nexus ist und die vier Schritte bis zum Start.', messages: willkommen() },
-  { key: 'regeln', channel: 'regeln', kind: 'pinned', purpose: 'Verbindliche Regeln, je mit Grund und Fehlercode.', messages: regeln() },
-  { key: 'tickets', channel: 'tickets', kind: 'pinned', purpose: 'Verkauf und Support: Laufzeiten, Ablauf, Knopf „Ticket öffnen" (ticket:open).', messages: tickets() },
-  { key: 'download', channel: 'download', kind: 'pinned', purpose: 'Aktuelle Version mit Prüfsumme und die Preise (Preise nur hier).', messages: download({ ...EXAMPLE.download }) },
-  { key: 'faq', channel: 'faq', kind: 'pinned', purpose: 'Häufige Fragen nach Thema, Ursache und nächster Schritt.', messages: faq() },
-  { key: 'fehlercodes', channel: 'fehlercodes', kind: 'pinned', purpose: 'Alle Codes aus loader/api/contract.json mit Empfehlung, gruppiert.', messages: fehlercodes() },
-  { key: 'status', channel: 'status', kind: 'pinned', purpose: 'Statustafel, wird bei jeder Änderung bearbeitet statt neu gepostet.', messages: statusBoard({ checked: '1796817480', version: '1.1.0' }) },
-  { key: 'status-stoerung', channel: 'status', kind: 'template', purpose: 'Störungsmeldung, eine pro Vorfall, mit Ping an Benachrichtigungen.', messages: incident({ ...EXAMPLE.incident, since: '1796814000', next: '1796819400' }) },
-  { key: 'changelog', channel: 'changelog', kind: 'template', purpose: 'Release-Notiz je Version: Neu, Geändert, Behoben.', messages: changelog(EXAMPLE.changelog) },
-  { key: 'ankuendigung', channel: 'ankuendigungen', kind: 'template', purpose: 'Ankündigung mit Ping an Benachrichtigungen.', messages: ankuendigung(EXAMPLE.ankuendigung) },
-  { key: 'ticket-art', channel: 'tickets', kind: 'reply', purpose: 'Ephemere Antwort auf ticket:open: Lizenz kaufen oder Support.', messages: ticketKind() },
-  { key: 'ticket-lizenz', channel: 'tickets', kind: 'reply', purpose: 'Erste Nachricht im Lizenz-Thread, erwähnt Team und Admin.', messages: ticketLizenz() },
-  { key: 'ticket-support', channel: 'tickets', kind: 'reply', purpose: 'Erste Nachricht im Support-Thread, erwähnt Team.', messages: ticketSupport() },
-  { key: 'ticket-offen', channel: 'tickets', kind: 'reply', purpose: 'Ephemer: Es gibt schon ein offenes Ticket dieser Art.', messages: ticketExists() },
-  { key: 'ticket-geschlossen', channel: 'tickets', kind: 'reply', purpose: 'Letzte Nachricht im Thread nach ticket:close.', messages: ticketClosed() },
-  { key: 'key-erstellt', channel: 'team', kind: 'reply', purpose: 'Ephemer: Antwort auf /key erstellen.', messages: keyCreated() },
-  { key: 'lizenz-info', channel: 'team', kind: 'reply', purpose: 'Ephemer: Antwort auf /lizenz info.', messages: licenceInfo() },
-  { key: 'geraet-kontingent', channel: 'team', kind: 'reply', purpose: 'Ephemer: /lizenz geraet-zuruecksetzen über der Grenze.', messages: hwidQuota() },
-  { key: 'keine-berechtigung', channel: 'team', kind: 'reply', purpose: 'Ephemer: Befehl ohne Admin-Rolle.', messages: noPermission() },
+  { key: 'willkommen', channel: 'willkommen', kind: 'pinned', purpose: 'First channel: what Nexus is and the four steps to get started.', messages: willkommen() },
+  { key: 'regeln', channel: 'regeln', kind: 'pinned', purpose: 'Binding rules, each with its reason and error code; button "Accept rules & verify" (verify:start).', messages: regeln() },
+  { key: 'tickets', channel: 'tickets', kind: 'pinned', purpose: 'Sales and support: durations, steps, button "Open ticket" (ticket:open).', messages: tickets() },
+  { key: 'download', channel: 'download', kind: 'pinned', purpose: 'Current version with checksum, and the prices (prices only here).', messages: download({ ...EXAMPLE.download }) },
+  { key: 'faq', channel: 'faq', kind: 'pinned', purpose: 'Common questions by topic, cause and next step.', messages: faq() },
+  { key: 'fehlercodes', channel: 'fehlercodes', kind: 'pinned', purpose: 'Every code from loader/api/contract.json with its English text (errors.en.mjs), grouped.', messages: fehlercodes() },
+  { key: 'status', channel: 'status', kind: 'pinned', purpose: 'Status board, edited on every change instead of posted again.', messages: statusBoard({ checked: '1796817480', version: '1.1.0' }) },
+  { key: 'status-stoerung', channel: 'status', kind: 'template', purpose: 'Incident report, one per incident, pings Notifications.', messages: incident({ ...EXAMPLE.incident, since: '1796814000', next: '1796819400' }) },
+  { key: 'changelog', channel: 'changelog', kind: 'template', purpose: 'Release note per version: new, changed, fixed.', messages: changelog(EXAMPLE.changelog) },
+  { key: 'ankuendigung', channel: 'ankuendigungen', kind: 'template', purpose: 'Announcement, pings Notifications.', messages: ankuendigung(EXAMPLE.ankuendigung) },
+  { key: 'ticket-art', channel: 'tickets', kind: 'reply', purpose: 'Ephemeral reply to ticket:open: buy a license or support.', messages: ticketKind() },
+  { key: 'ticket-lizenz', channel: 'tickets', kind: 'reply', purpose: 'First message in a license thread, mentions Team and Admin.', messages: ticketLizenz() },
+  { key: 'ticket-support', channel: 'tickets', kind: 'reply', purpose: 'First message in a support thread, mentions Team.', messages: ticketSupport() },
+  { key: 'ticket-offen', channel: 'tickets', kind: 'reply', purpose: 'Ephemeral: an open ticket of this type already exists.', messages: ticketExists() },
+  { key: 'ticket-geschlossen', channel: 'tickets', kind: 'reply', purpose: 'Last message in the thread after ticket:close.', messages: ticketClosed() },
+  { key: 'key-erstellt', channel: 'team', kind: 'reply', purpose: 'Ephemeral: reply to /key create.', messages: keyCreated() },
+  { key: 'lizenz-info', channel: 'team', kind: 'reply', purpose: 'Ephemeral: reply to /license info.', messages: licenceInfo() },
+  { key: 'geraet-kontingent', channel: 'team', kind: 'reply', purpose: 'Ephemeral: /license reset-device over the limit.', messages: hwidQuota() },
+  { key: 'keine-berechtigung', channel: 'team', kind: 'reply', purpose: 'Ephemeral: command without the Admin role.', messages: noPermission() },
 ];
 
 // Template builders, for the setup script and the Worker.

@@ -1,7 +1,9 @@
 // Ticket entry points: POST /tickets from the launcher and the ticket buttons in Discord.
+// The verify:start button (rules post) is passed on to routes/verify.ts.
 import { apiError } from '../errors.js';
 import { bot } from '../lib/discord-bot.js';
-import { ephemeral, errorMessage, type Interaction } from '../lib/interactions.js';
+import { errorText } from '../lib/errors-en.js';
+import { ephemeral, type Interaction } from '../lib/interactions.js';
 import { checkRateLimit } from '../lib/kv.js';
 import { getSession, getUser, tokenHashOf } from '../lib/session.js';
 import {
@@ -10,6 +12,7 @@ import {
 } from '../lib/tickets.js';
 import type { Env } from '../types.js';
 import { clientIp, extractBearer } from './session.js';
+import { handleVerifyStart, VERIFY_START_ID } from './verify.js';
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -46,43 +49,45 @@ const NEW_TICKET = new Map<string, TicketKind>([
   ['ticket:new:support', 'support'],
 ]);
 
+// Labels are English; the custom_ids stay as they are, because posted messages carry them.
 const KIND_CHOICE = [{
   type: 1,
   components: [
-    { type: 2, style: 1, label: 'Lizenz kaufen', custom_id: 'ticket:new:lizenz' },
+    { type: 2, style: 1, label: 'Buy a license', custom_id: 'ticket:new:lizenz' },
     { type: 2, style: 2, label: 'Support', custom_id: 'ticket:new:support' },
   ],
 }];
 
 const CLOSE_TEXT: Record<CloseResult, string> = {
-  closed: 'Ticket geschlossen.',
-  forbidden: 'Keine Berechtigung.',
-  unknown: 'Ticket nicht gefunden.',
+  closed: 'Ticket closed.',
+  forbidden: "You don't have permission to close this ticket.",
+  unknown: 'Ticket not found.',
 };
 
-const FAILED = 'Das hat nicht geklappt. Bitte in ein paar Minuten erneut versuchen.';
+const FAILED = "That didn't work. Please try again in a few minutes.";
 
 function openText(result: OpenResult): string {
-  if (result.ok) return result.created ? `Dein Ticket ist offen: ${result.url}` : `Du hast schon ein offenes Ticket: ${result.url}`;
+  if (result.ok) return result.created ? `Your ticket is open: ${result.url}` : `You already have an open ticket: ${result.url}`;
   if (result.code === 'E_RATE_LIMIT') {
-    return `${errorMessage('E_RATE_LIMIT')} Höchstens ${DAILY_MAX} neue Tickets am Tag. Versuche es morgen erneut.`;
+    return `${errorText('E_RATE_LIMIT')} You can open at most ${DAILY_MAX} new tickets per day. Please try again tomorrow.`;
   }
-  return 'Ticket konnte nicht angelegt werden. Bitte in ein paar Minuten erneut versuchen.';
+  return "Your ticket couldn't be created. Please try again in a few minutes.";
 }
 
 // Button clicks (interaction type 3). All replies are ephemeral.
 export async function handleComponent(interaction: Interaction, env: Env, ctx: ExecutionContext): Promise<Response> {
   const id = interaction.data?.custom_id ?? '';
-  if (id !== 'ticket:open' && id !== CLOSE_BUTTON_ID && !NEW_TICKET.has(id)) return ephemeral('Unbekannte Aktion.');
+  if (id === VERIFY_START_ID) return handleVerifyStart(interaction, env);
+  if (id !== 'ticket:open' && id !== CLOSE_BUTTON_ID && !NEW_TICKET.has(id)) return ephemeral('Unknown action.');
 
   const user = interaction.member?.user;
-  if (!user?.id || !interaction.token) return ephemeral('Tickets gibt es nur auf dem Server.');
+  if (!user?.id || !interaction.token) return ephemeral('Tickets only work on the server.');
 
-  if (id === 'ticket:open') return ephemeral('Worum geht es?', KIND_CHOICE);
+  if (id === 'ticket:open') return ephemeral('What do you need help with?', KIND_CHOICE);
 
   const kind = NEW_TICKET.get(id);
   if (kind) {
-    if (!ticketsConfigured(env)) return ephemeral('Tickets sind noch nicht eingerichtet. Melde dich bei einem Admin.');
+    if (!ticketsConfigured(env)) return ephemeral('Tickets are not set up yet. Please ping an admin.');
     return deferred(env, ctx, interaction.token, async () => openText(await openTicket(env, {
       discordId: user.id, username: user.username ?? '', kind, source: 'discord', now: nowS(),
     })));

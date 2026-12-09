@@ -1,6 +1,15 @@
 name = "n-launcher-api-staging"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
+# nexus-ware.com serves the verification page (/verify); api.nexus-ware.com is the API for the launcher and Discord.
+# workers.dev stays on as a fallback for older launcher builds.
+workers_dev = true
+routes = [
+  { pattern = "nexus-ware.com", custom_domain = true },
+  { pattern = "api.nexus-ware.com", custom_domain = true },
+]
+# Static files of the verification page (logo GIF, icons). Served before the Worker runs.
+assets = { directory = "./public" }
 
 # Public vars — commit freely. Secrets go via `wrangler secret put`.
 [vars]
@@ -15,6 +24,12 @@ DISCORD_INVITE     = "u9a7gHQYnH"
 TICKET_CHANNEL_ID  = "1580271889211985991"
 TEAM_ROLE_ID       = "1580271758726926440"
 DISCORD_PUBLIC_KEY = "338e260516573095a8a4c6c01c8b679c642337b40550ab311eda1d09c19e133a"
+# Verification (button verify:start in #rules -> /verify page with Turnstile -> role Member).
+# MEMBER_ROLE_ID = role "Member"; TURNSTILE_SITE_KEY is public. The secret TURNSTILE_SECRET goes
+# via `wrangler secret put TURNSTILE_SECRET`. While any of them is empty the button says "not set up yet".
+MEMBER_ROLE_ID     = "1580288465650712668"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGn-ygPAYc_5-wiw"
+PUBLIC_BASE_URL    = "https://nexus-ware.com"
 
 # Staging D1 (WEUR). schema.sql applied 2026-12-09.
 [[d1_databases]]
@@ -23,7 +38,7 @@ database_name = "n-launcher-staging"
 database_id   = "c2b80310-4f8b-4ada-89fe-5942b9aabf0e"
 
 # Staging KV "n-launcher-staging-KV"
-# Used for: PKCE OAuth states (10 min TTL) and rate-limit counters (60 s TTL)
+# Used for: PKCE OAuth states (10 min TTL), verification links (10 min TTL) and rate-limit counters
 [[kv_namespaces]]
 binding = "KV"
 id      = "455259c90127479890b2f16b93a63254"
@@ -42,6 +57,10 @@ DISCORD_INVITE     = "u9a7gHQYnH"
 TICKET_CHANNEL_ID  = "1580271889211985991"
 TEAM_ROLE_ID       = "1580271758726926440"
 DISCORD_PUBLIC_KEY = "338e260516573095a8a4c6c01c8b679c642337b40550ab311eda1d09c19e133a"
+# Verification: fill before prod rollout (TURNSTILE_SECRET as a prod secret).
+MEMBER_ROLE_ID     = ""
+TURNSTILE_SITE_KEY = ""
+PUBLIC_BASE_URL    = ""
 
 # Prod D1 (WEUR). schema.sql applied 2026-12-09.
 [[env.prod.d1_databases]]

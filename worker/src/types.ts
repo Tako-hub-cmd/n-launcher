@@ -10,9 +10,13 @@ export interface Env {
   TEAM_ROLE_ID:       string;
   TICKET_CHANNEL_ID:  string;
   DISCORD_PUBLIC_KEY: string;   // Ed25519 public key (hex) for POST /interactions
+  MEMBER_ROLE_ID:     string;   // role "Member", granted by the verification flow
+  TURNSTILE_SITE_KEY: string;   // public Turnstile site key for the /verify page
+  PUBLIC_BASE_URL:    string;   // origin of this worker as members see it, e.g. https://nexus-ware.com
   // Secrets (wrangler secret put)
   DISCORD_CLIENT_SECRET: string;
   DISCORD_BOT_TOKEN:     string;
+  TURNSTILE_SECRET:      string;
 }
 
 export interface SessionRow {

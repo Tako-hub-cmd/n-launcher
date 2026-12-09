@@ -15,19 +15,41 @@ export const EMOJI_NAMES = [
   'chat', 'voice', 'idea', 'euro', 'star', 'user', 'calendar', 'dot', 'one', 'two', 'three', 'four',
 ].map((n) => `nx_${n}`);
 
+// `old`: names before the English redesign (2026-12-09). A sticker under such a name is renamed
+// in place (stickerPlan), never uploaded a second time.
 export const STICKERS = [
-  { file: 'logo',        name: 'Nexus',       tags: '🔴', description: 'Nexus-Logo' },
-  { file: 'laeuft',      name: 'Läuft',       tags: '✅', description: 'Alles läuft' },
-  { file: 'karte_fehlt', name: 'Karte fehlt', tags: '❌', description: 'DMA-Karte nicht gefunden' },
-  { file: 'update',      name: 'Update',      tags: '🔄', description: 'Neues Update verfügbar' },
-  { file: 'support',     name: 'Support',     tags: '🎧', description: 'Support kontaktieren' },
+  { file: 'logo',        name: 'Nexus',        tags: '🔴', description: 'Nexus logo' },
+  { file: 'laeuft',      name: 'Running',      tags: '✅', description: 'All systems running', old: ['Läuft'] },
+  { file: 'karte_fehlt', name: 'Card missing', tags: '❌', description: 'DMA card not found', old: ['Karte fehlt'] },
+  { file: 'update',      name: 'Update',       tags: '🔄', description: 'New update available' },
+  { file: 'support',     name: 'Support',      tags: '🎧', description: 'Contact support' },
 ];
 
+// Which existing sticker stands for each entry of STICKERS: the journal (under the current or an
+// earlier name), then the current name, then an earlier name. A sticker found by journal or by an
+// earlier name is ours: `diff` lists what a PATCH brings up to date (same sticker, same ID).
+// A foreign sticker that only shares the current name stays as it is.
+export function stickerPlan(stickers, journal = {}) {
+  const byId = new Map(stickers.map((x) => [x.id, x]));
+  const taken = new Set();
+  const free = (x) => !!x && !taken.has(x.id);
+  return STICKERS.map((s) => {
+    const names = [s.name, ...(s.old ?? [])];
+    const jKey = names.find((n) => free(byId.get(journal.stickers?.[n]))) ?? null;
+    const have = jKey ? byId.get(journal.stickers[jKey])
+      : stickers.find((x) => free(x) && x.name === s.name) ?? stickers.find((x) => free(x) && (s.old ?? []).includes(x.name)) ?? null;
+    if (have) taken.add(have.id);
+    const ours = !!have && (jKey !== null || have.name !== s.name);
+    const diff = ours ? ['name', 'description', 'tags'].filter((k) => (have[k] ?? '') !== s[k]) : [];
+    return { s, have, jKey, diff };
+  });
+}
+
 export const ROLE_ICONS = [
-  { file: 'role_admin',  label: 'Admin',  match: (r) => r.id === ADMIN_ROLE_ID },
-  { file: 'role_team',   label: 'Team',   match: (r) => /^team$/i.test(r.name) },
-  { file: 'role_tester', label: 'Tester', match: (r) => /tester/i.test(r.name) },
-  { file: 'role_kunde',  label: 'Kunde',  match: (r) => /^kunde$/i.test(r.name) },
+  { file: 'role_admin',  label: 'Admin',    match: (r) => r.id === ADMIN_ROLE_ID },
+  { file: 'role_team',   label: 'Team',     match: (r) => /^team$/i.test(r.name) },
+  { file: 'role_tester', label: 'Tester',   match: (r) => /tester/i.test(r.name) },
+  { file: 'role_kunde',  label: 'Customer', match: (r) => /^(customer|kunde)$/i.test(r.name) },
 ];
 
 export const IMAGES = [

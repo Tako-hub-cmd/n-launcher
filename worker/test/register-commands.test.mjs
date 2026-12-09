@@ -52,10 +52,13 @@ test('parseWranglerVars on the real wrangler.toml finds app and guild for both e
   }
 });
 
-test('buildPutBody passes the commands through and rejects anything that is not key + lizenz', () => {
+test('buildPutBody passes the commands through and rejects anything that is not key + license', () => {
   assert.deepEqual(buildPutBody(COMMANDS), COMMANDS);
+  assert.deepEqual(COMMANDS.map(c => c.name), ['key', 'license']);
   assert.throws(() => buildPutBody({}), /commands\.json/);
   assert.throws(() => buildPutBody([]), /commands\.json/);
+  // The old German command name is refused.
+  assert.throws(() => buildPutBody([{ name: 'key' }, { name: 'lizenz' }]), /commands\.json/);
 });
 
 test('pickIds: #tickets via resolveChannel and the role named Team', () => {
@@ -112,11 +115,11 @@ test('run registers commands for the staging guild and prints only names, count 
   assert.equal(put.headers.Authorization, `Bot ${TOKEN}`);
   const text = out.join('\n');
   assert.match(text, /\/key/);
-  assert.match(text, /\/lizenz/);
+  assert.match(text, /\/license/);
   assert.match(text, /2 Befehle/);
   assert.match(text, new RegExp(APP.verify_key));
   assert.ok(!text.includes(TOKEN), 'token never printed');
-  assert.ok(!text.includes('erstellen'), 'no option details');
+  assert.ok(!text.includes('create') && !text.includes('reset-device'), 'no option details');
 });
 
 test('run --env prod uses [env.prod.vars]', async () => {

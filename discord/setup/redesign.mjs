@@ -41,9 +41,12 @@ const WRITE = READ | P.SEND_MESSAGES | P.SEND_MESSAGES_IN_THREADS | P.ADD_REACTI
 
 // Access levels from structure.mjs. @everyone gets the denies; other roles only add allows,
 // because role overwrites are summed up and an allow on one role beats a deny on another.
+// A channel hidden from @everyone denies it the view plus every deny of the levels its roles
+// have, so a read-only role (Member in #faq) cannot write through @everyone's server-wide rights.
 const ACCESS = {
   lesen:     { allow: READ, deny: NO_WRITE },
-  schreiben: { allow: WRITE, deny: 0n },
+  // Thread creation too: Member writes in #chat where a read-only role makes @everyone deny it.
+  schreiben: { allow: WRITE | P.CREATE_PUBLIC_THREADS, deny: 0n },
   // #tickets: write only in the private threads the member was added to.
   threads:   { allow: READ | P.SEND_MESSAGES_IN_THREADS, deny: P.SEND_MESSAGES | P.ADD_REACTIONS | P.CREATE_PUBLIC_THREADS | P.CREATE_PRIVATE_THREADS },
   verwalten: { allow: WRITE | P.MANAGE_MESSAGES | P.MANAGE_THREADS | P.PIN_MESSAGES | P.CREATE_PUBLIC_THREADS, deny: 0n },
@@ -51,11 +54,11 @@ const ACCESS = {
 // The bot posts and pins in info channels where @everyone may not write, and runs the ticket threads.
 const BOT_ALLOW = WRITE | P.MANAGE_MESSAGES | P.PIN_MESSAGES | P.MANAGE_THREADS | P.CREATE_PRIVATE_THREADS | P.MENTION_EVERYONE;
 
-export const AUDIENCES = ['everyone', 'kunde', 'team', 'admin'];
-const AUD_LABEL = { everyone: '@everyone', kunde: 'Kunde', team: 'Team', admin: 'Admin' };
+export const AUDIENCES = ['everyone', 'member', 'kunde', 'team', 'admin'];
+const AUD_LABEL = { everyone: '@everyone', member: 'Member', kunde: 'Customer', team: 'Team', admin: 'Admin' };
 export const accessSummary = (access) => AUDIENCES.filter((a) => a in access).map((a) => `${AUD_LABEL[a]} ${access[a] ?? '—'}`).join(' · ');
 
-// Overwrites for one channel or category. ids: { everyone, kunde, team, admin, bot }.
+// Overwrites for one channel or category. ids: { everyone, member, kunde, team, admin, bot }.
 // botPerms: the bot's guild permissions, or null for Administrator. Discord rejects an overwrite
 // that allows or denies a permission the bot does not have itself, so those bits are dropped
 // and reported in `dropped`.
@@ -77,7 +80,9 @@ export function overwritesFor(access, ids, botPerms = null) {
     if (!needed) continue;
     if (!ids[a]) throw new Error(`Rolle ${AUD_LABEL[a]} fehlt, Rechte lassen sich nicht setzen`);
     if (level === null) {
-      add(ids[a], 0, 0n, P.VIEW_CHANNEL);
+      const below = a === 'everyone'
+        ? AUDIENCES.filter((x) => x !== 'everyone' && access[x]).reduce((d, x) => d | ACCESS[access[x]].deny, 0n) : 0n;
+      add(ids[a], 0, 0n, P.VIEW_CHANNEL | below);
     } else if (a === 'everyone') {
       add(ids[a], 0, ACCESS[level].allow, ACCESS[level].deny);
     } else {
@@ -107,7 +112,7 @@ export function normalizeOverwrites(list) {
 export const sameOverwrites = (a, b) => JSON.stringify(normalizeOverwrites(a)) === JSON.stringify(normalizeOverwrites(b));
 
 // An adopted channel keeps the overwrites of roles and members the structure does not manage
-// (managedIds: @everyone, Kunde, Team, Admin, the bot). Those are replaced; the rest is merged in.
+// (managedIds: @everyone, Member, Customer, Team, Admin, the bot). Those are replaced; the rest is merged in.
 export function mergeOverwrites(existing, ours, managedIds) {
   const managed = new Set(managedIds.filter(Boolean).map(String));
   const foreign = normalizeOverwrites(existing).filter((o) => !managed.has(o.id));
@@ -170,6 +175,8 @@ const ALIASES = {
   team: ['staff'],
   log: ['logs', 'mod-log', 'modlog'],
 };
+// Category names before the English redesign (2026-12-09), plain.
+const CAT_ALIASES = { HILFE: ['hilfe-support'] };
 const ENV_IDS = { faq: 'FAQ_CHANNEL_ID', regeln: 'RULES_CHANNEL_ID', fehlercodes: 'ERROR_CHANNEL_ID', tickets: 'TICKET_CHANNEL_ID', download: 'DOWNLOAD_CHANNEL_ID' };
 
 // A category's stable key (journal, matching); its `name` is only what Discord shows and may change.
@@ -195,10 +202,12 @@ const compatible = (have, want) => have === want || ([0, 5].includes(have) && [0
 // Never guesses between two candidates: those land in `ambiguous` and are never deleted.
 // Every existing channel is used at most once; Discord's own channels (specialChannels) are
 // never adopted into a channel hidden from @everyone; nor are the IDs in `noHide` (onboarding).
-// The name pattern only adopts a channel @everyone can already see: taking over a private
-// "ticket-logs" would replace its @everyone overwrite and make its history public. Such a
-// channel lands in `hold` (never deleted) and a new channel is created.
-export function matchStructure(channels, { journal = {}, env = {}, guild = {}, community = false, news = false, noHide = [] } = {}) {
+// A channel open to members (@everyone, Member or Customer) only adopts a channel that is not
+// private: taking over a private "ticket-logs" would replace its @everyone overwrite and make its
+// history readable for every member. Private = hidden from @everyone and not already opened to
+// one of the `openTo` role IDs (Member). Such a channel lands in `hold` (never deleted) and a new
+// channel is created.
+export function matchStructure(channels, { journal = {}, env = {}, guild = {}, community = false, news = false, noHide = [], openTo = [] } = {}) {
   const used = new Set();
   const byKey = {};
   const cats = {};
@@ -209,12 +218,15 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   const byId = new Map(channels.map((c) => [c.id, c]));
   const hiddenFromEveryone = (c) => [c, byId.get(c.parent_id)].filter(Boolean).some((x) => (x.permission_overwrites ?? [])
     .some((o) => o.id === guild.id && Number(o.type ?? 0) === 0 && (BigInt(o.deny ?? 0) & P.VIEW_CHANNEL) !== 0n));
+  const openToMembers = (c) => [c, byId.get(c.parent_id)].filter(Boolean).some((x) => (x.permission_overwrites ?? [])
+    .some((o) => openTo.includes(o.id) && Number(o.type ?? 0) === 0 && (BigInt(o.allow ?? 0) & P.VIEW_CHANNEL) !== 0n));
+  const private_ = (c) => hiddenFromEveryone(c) && !openToMembers(c);
   const take = (c) => { used.add(c.id); return c; };
   const free = (c) => c && !used.has(c.id);
 
   for (const cat of STRUCTURE) {
     const j = byId.get(journal.channels?.[`cat:${catKey(cat)}`]?.id);
-    const names = new Set([plainName(cat.name), plainName(catKey(cat))]);
+    const names = new Set([plainName(cat.name), plainName(catKey(cat)), ...(CAT_ALIASES[catKey(cat)] ?? [])]);
     const hit = free(j) && j.type === 4 ? j
       : channels.find((c) => c.type === 4 && free(c) && names.has(plainName(c.name)));
     cats[catKey(cat)] = hit ? take(hit) : null;
@@ -224,15 +236,20 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   for (const ch of STRUCTURE_CHANNELS) {
     const want = targetType(ch, { community, news });
     const hidden = ch.access.everyone === null;
+    const open = ['everyone', 'member', 'kunde'].some((a) => ch.access[a] != null);
     const fits = (c) => free(c) && c.type !== 4 && compatible(c.type, want) && !(hidden && special.has(c.id));
-    // A channel @everyone cannot see never becomes a channel @everyone can see: its whole
-    // history would turn public (an old #staff adopted as #changelog). Only the journal,
-    // which names channels this tool created itself, skips this check.
-    const exposes = (c) => !hidden && !!c && hiddenFromEveryone(c);
+    // A private channel never becomes a channel members can see: its whole history would turn
+    // readable (an old #staff adopted as #changelog). Only the journal, which names channels
+    // this tool created itself, skips this check.
+    const exposes = (c) => open && !!c && private_(c);
     const ok = (c) => fits(c) && !exposes(c);
     const refuse = (c, how) => notes.push(`#${c.name} (${how}) ist für @everyone unsichtbar und wird nicht als ${ch.name} übernommen, sein Verlauf würde öffentlich; ${ch.name} wird neu angelegt`);
     const j = byId.get(journal.channels?.[ch.key]?.id);
     if (fits(j)) { byKey[ch.key] = take(j); continue; }
+    if (j && hidden && special.has(j.id) && free(j)) {
+      notes.push(`#${j.name} ist ein Kanal, den @everyone sehen muss (Regeln, System, AFK oder Onboarding), ${ch.name} ist künftig `
+        + `für @everyone unsichtbar: #${j.name} bleibt, ${ch.name} wird neu angelegt. Vorher in den Servereinstellungen einen sichtbaren Kanal wählen (z. B. 📌・welcome)`);
+    }
     const envId = ENV_IDS[ch.key] && env[ENV_IDS[ch.key]];
     if (envId) {
       const c = byId.get(envId);
@@ -257,12 +274,12 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
     for (const { ch, ok } of pending) {
       if (byKey[ch.key] !== undefined) continue;
       let hits = channels.filter((c) => ok(c) && candidates[pass](ch, c));
-      if (ch.access.everyone !== null) {
-        for (const h of hits.filter(hiddenFromEveryone)) {
+      if (['everyone', 'member', 'kunde'].some((a) => ch.access[a] != null)) {
+        for (const h of hits.filter(private_)) {
           hold.set(h.id, `für @everyone unsichtbar, nicht als ${ch.name} übernommen (sein Verlauf würde öffentlich); bleibt`);
           notes.push(`#${h.name} passt zu ${ch.name}, ist aber für @everyone unsichtbar: wird nicht übernommen und bleibt; ${ch.name} wird neu angelegt`);
         }
-        hits = hits.filter((h) => !hiddenFromEveryone(h));
+        hits = hits.filter((h) => !private_(h));
       }
       if (hits.length === 1) byKey[ch.key] = take(hits[0]);
       else if (hits.length > 1) {
@@ -344,6 +361,10 @@ export function channelBackup(c, byId) {
 
 export const colorInt = (hex) => (hex ? parseInt(hex.slice(1), 16) : 0);
 
+// Role names before the English redesign (2026-12-09): such a role is adopted and renamed, never
+// duplicated. The journal (by key) comes first anyway.
+export const ROLE_ALIASES = { kunde: ['Kunde'], updates: ['Benachrichtigungen'] };
+
 export function matchRole(roles, def, journal = {}) {
   const j = journal.roles?.[def.key]?.id && roles.find((r) => r.id === journal.roles[def.key].id);
   if (j) return j;
@@ -351,7 +372,8 @@ export function matchRole(roles, def, journal = {}) {
     const byId = roles.find((r) => r.id === ADMIN_ROLE_ID);
     if (byId) return byId;
   }
-  return roles.find((r) => !r.managed && r.name.toLowerCase() === def.name.toLowerCase()) ?? null;
+  const named = (n) => roles.find((r) => !r.managed && r.name.toLowerCase() === n.toLowerCase());
+  return [def.name, ...(ROLE_ALIASES[def.key] ?? [])].map(named).find(Boolean) ?? null;
 }
 
 // --- posts ----------------------------------------------------------------------------
@@ -408,5 +430,5 @@ export function findByFooter(messages, authorId, footer, header, count) {
 }
 
 export function formatSize(bytes) {
-  return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
