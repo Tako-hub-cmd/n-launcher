@@ -64,6 +64,11 @@ export function registerIpc(
     }
   });
   handle('app:redeem', licenseArg, key => { void flow.redeem(key); });
+  // The thread URL comes from the Worker: open it only if it passes the same allowlist as the invite.
+  handle('app:request-licence', noArgs, async () => {
+    const url = await flow.requestLicence();
+    if (url && isAllowedExternalUrl(url)) void shell.openExternal(url);
+  });
   handle('app:preflight-retry', noArgs, () => flow.retryPreflight());
   handle('app:launch', noArgs, () => { void flow.launch(); });
   handle('app:error-retry', noArgs, () => flow.errorRetry());

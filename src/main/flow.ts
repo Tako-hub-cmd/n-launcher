@@ -1,5 +1,6 @@
-import type { AppState, CheckId, LauncherService, PreflightCheck, ScenarioName, ScreenName, ServiceError } from '../types';
-import { emptyDownload, INLINE_LICENSE_ERRORS, LICENSE_PATTERN, pendingChecks, RETRYABLE_ERRORS } from '../types';
+import type { AppState, CheckId, LauncherService, LicenceStatus, PreflightCheck, ScenarioName, ScreenName, ServiceError } from '../types';
+import { daysLeft, emptyDownload, INLINE_LICENSE_ERRORS, LICENSE_PATTERN, pendingChecks, RETRYABLE_ERRORS } from '../types';
+import { lookupError } from './errors';
 import { computeHwid } from './hardware';
 
 type Listener = (state: AppState) => void;
@@ -13,12 +14,22 @@ const E_TIMEOUT: ServiceError = {
 };
 
 function withTimeout<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     p,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('timeout')), SERVICE_TIMEOUT_MS),
-    ),
-  ]);
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), SERVICE_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+const LICENCE_TEXT = {
+  none: 'Gib deinen Lizenzschlüssel ein.',
+  expired: 'Deine Lizenz ist abgelaufen. Löse einen neuen Schlüssel ein.',
+};
+
+function errorFor(code: string): ServiceError {
+  return { code, message: lookupError(code).message };
 }
 
 function initialState(devEnabled: boolean, scenario: ScenarioName): AppState {
@@ -137,8 +148,7 @@ export class Flow {
     }
 
     if (r.value.isMember) {
-      this.set({ busy: false });
-      this.toLicense();
+      this.afterMembership(r.value.licence);
       return;
     }
 
@@ -188,12 +198,52 @@ export class Flow {
     }
 
     if (r.value.isMember) {
-      this.set({ busy: false });
-      this.toLicense();
+      this.afterMembership(r.value.licence);
       return;
     }
 
     void this.pollGuild(token, pollsLeft - 1, inviteUrl);
+  }
+
+  /** A running licence skips the key screen; any other status decides what the user sees next. */
+  private afterMembership(licence: { status: LicenceStatus; expiresAt: number | null }): void {
+    switch (licence.status) {
+      case 'active':
+        this.set({ busy: false, ready: { text: '', expiresInDays: daysLeft(licence.expiresAt) } });
+        void this.runPreflight();
+        return;
+      case 'expired':
+        this.toLicense(LICENCE_TEXT.expired);
+        return;
+      case 'revoked':
+        this.showError(errorFor('E_LICENCE_REVOKED'), null, () => this.toLogin());
+        return;
+      case 'hwid_mismatch':
+        this.showError(errorFor('E_HWID_MISMATCH'), null, () => this.toLogin());
+        return;
+      default:
+        this.toLicense(LICENCE_TEXT.none);
+    }
+  }
+
+  /** Opens a licence ticket via the service. Returns the thread URL to open, or null. */
+  async requestLicence(): Promise<string | null> {
+    if (this.state.screen !== 'license' || this.state.busy) return null;
+    const t = this.cancel();
+    this.set({ busy: true, license: { text: 'Ticket wird geöffnet…', error: '' } });
+    let r;
+    try {
+      r = await withTimeout(this.service.requestLicence());
+    } catch {
+      r = { ok: false as const, error: E_TIMEOUT };
+    }
+    if (!this.alive(t)) return null;
+    if (!r.ok) {
+      this.set({ busy: false, license: { text: '', error: `${r.error.code} · ${r.error.message}` } });
+      return null;
+    }
+    this.set({ busy: false, license: { text: 'Ticket in Discord geöffnet.', error: '' } });
+    return r.value.url;
   }
 
   async redeem(key: string): Promise<void> {
@@ -341,9 +391,9 @@ export class Flow {
     });
   }
 
-  private toLicense(): void {
+  private toLicense(text = LICENCE_TEXT.none): void {
     this.cancel();
-    this.set({ busy: false, screen: 'license', license: { text: 'Gib deinen Lizenzschlüssel ein.', error: '' } });
+    this.set({ busy: false, screen: 'license', license: { text, error: '' } });
   }
 
   private toLogin(): void {
