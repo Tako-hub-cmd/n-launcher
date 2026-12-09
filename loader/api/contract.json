@@ -196,7 +196,7 @@
     "E_PAYLOAD_SIZE":     { "message": "Payload-Größe stimmt nicht überein.",             "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                              "inline": false, "retryable": true  }
   },
 
-  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_INTERNAL", "E_FW_FLASH", "E_BUSY", "E_TARGET_TIMEOUT", "E_PAYLOAD_SIZE"],
+  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_INTERNAL", "E_FW_FLASH", "E_BUSY", "E_TARGET_TIMEOUT", "E_PAYLOAD_SIZE", "E_CHECKSUM"],
   "inline_license_errors": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
 
   "types": {

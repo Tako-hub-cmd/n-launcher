@@ -18,7 +18,7 @@ export interface ManifestResponse {
   size: number;
   /** base64-encoded JSON: { serverPublic: string; nonce: string } */
   keyEnvelope: string;
-  /** base64 Ed25519 sig over JSON.stringify(rest, sortedKeys) */
+  /** base64 Ed25519 sig over canonicalize({ file, keyEnvelope, sha256, size, version }) */
   signature: string;
 }
 
@@ -36,6 +36,12 @@ export interface PayloadDeps {
   nonce: string;
   endpoint: string;
   logPath: string;
+  /**
+   * Minimum accepted manifest version (semver, e.g. "1.2.0").
+   * Rejects signed manifests with an older version to block replay attacks.
+   * Defaults to "0.0.0" when omitted.
+   */
+  minVersion?: string;
   onProgress?: (p: DownloadProgress) => void;
   /** Override the Ed25519 signing key — for tests only. */
   signingKey?: crypto.KeyObject;
@@ -49,15 +55,38 @@ const X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
 const TARGET_PROCESS = 'DayZ_x64.exe';
 const DEFAULT_TARGET_TIMEOUT_MS = 10 * 60 * 1000;
 const HEARTBEAT_DEAD_MS = 90_000;
+// If /session/validate is unreachable, keep the payload alive for this window before killing.
+const HEARTBEAT_GRACE_MS = 30_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+// Windows: TerminateProcess does not immediately release file handles — retry unlink.
+const UNLINK_RETRIES = 20;
+const UNLINK_RETRY_MS = 100;
 
 function mkErr(code: string): ServiceError {
   return toServiceError(code);
 }
 
-/** Deterministic canonical form used for Ed25519 signing: sorted keys, no extra whitespace. */
+/** Semver comparison: negative = a < b, 0 = equal, positive = a > b. */
+function semverCompare(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/**
+ * Canonical JSON for Ed25519 signing: keys sorted alphabetically.
+ * Array replacer in JSON.stringify only *filters* keys, not *reorders* them —
+ * Object.entries().sort() makes the order truly deterministic regardless of insertion order.
+ */
 function canonicalize(obj: Record<string, unknown>): Buffer {
-  return Buffer.from(JSON.stringify(obj, Object.keys(obj).sort()), 'utf8');
+  const sorted = Object.fromEntries(
+    Object.entries(obj).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+  return Buffer.from(JSON.stringify(sorted), 'utf8');
 }
 
 async function defaultIsRunning(name: string): Promise<boolean> {
@@ -67,6 +96,14 @@ async function defaultIsRunning(name: string): Promise<boolean> {
       resolve(stdout.toLowerCase().includes(name.toLowerCase()));
     });
   });
+}
+
+async function unlinkRetry(filePath: string): Promise<void> {
+  for (let attempt = 0; attempt < UNLINK_RETRIES; attempt++) {
+    try { fs.unlinkSync(filePath); return; } catch { /* still locked */ }
+    await new Promise<void>(r => setTimeout(r, UNLINK_RETRY_MS));
+  }
+  try { fs.unlinkSync(filePath); } catch { /* give up — orphan swept at next boot */ }
 }
 
 // ── PayloadManager ────────────────────────────────────────────────────────────
@@ -81,6 +118,18 @@ export class PayloadManager {
   private heartbeatPort: number | null = null;
   private cleanedUp = false;
 
+  /**
+   * Resolves when the heartbeat server is listening and heartbeatPort is set.
+   * Null until heartbeat() is called; await this before calling launch().
+   *
+   * Usage:
+   *   const done = manager.heartbeat();
+   *   await manager.heartbeatReady;    // port is now guaranteed set
+   *   await manager.launch(filePath, env);
+   *   const result = await done;
+   */
+  heartbeatReady: Promise<void> | null = null;
+
   constructor(private readonly deps: PayloadDeps) {
     this.keypair = crypto.generateKeyPairSync('x25519');
   }
@@ -91,7 +140,7 @@ export class PayloadManager {
     return spki.slice(X25519_SPKI_PREFIX.length);
   }
 
-  /** Port the heartbeat server is listening on; null until heartbeat() starts. */
+  /** Port the heartbeat server is listening on; null until heartbeatReady resolves. */
   getHeartbeatPort(): number | null {
     return this.heartbeatPort;
   }
@@ -109,20 +158,26 @@ export class PayloadManager {
     const raw = r.value as unknown as ManifestResponse;
 
     // Verify Ed25519 signature BEFORE trusting any manifest field.
-    // Explicitly pick the manifest fields to exclude API protocol fields (ok, etc.).
-    const { version, file, sha256, size, keyEnvelope, signature } = raw;
-    const signedBytes = canonicalize({ file, keyEnvelope, sha256, size, version });
-    const sigBytes = Buffer.from(signature, 'base64');
-    const signingKey = this.deps.signingKey ?? getPayloadSigningKey();
-
+    // Everything — Buffer.from, getPayloadSigningKey, crypto.verify — is inside try so
+    // a malformed 200 response always produces E_MANIFEST_SIGNATURE, never an uncaught throw.
     let valid = false;
     try {
+      const { version, file, sha256, size, keyEnvelope, signature } = raw;
+      const signedBytes = canonicalize({ file, keyEnvelope, sha256, size, version });
+      const sigBytes = Buffer.from(signature, 'base64');
+      const signingKey = this.deps.signingKey ?? getPayloadSigningKey();
       valid = crypto.verify(null, signedBytes, signingKey, sigBytes);
     } catch {
       valid = false;
     }
 
     if (!valid) return { ok: false, error: mkErr('E_MANIFEST_SIGNATURE') };
+
+    // Downgrade protection: reject manifests older than minVersion to block replay.
+    const min = this.deps.minVersion ?? '0.0.0';
+    if (semverCompare(raw.version, min) < 0) {
+      return { ok: false, error: mkErr('E_MANIFEST_SIGNATURE') };
+    }
 
     this.manifest = raw;
     return { ok: true, value: raw };
@@ -132,7 +187,7 @@ export class PayloadManager {
 
   async download(signal: AbortSignal): Promise<Result<Buffer>> {
     if (!this.manifest) return { ok: false, error: mkErr('E_INTERNAL') };
-    const { size } = this.manifest;
+    const { size, sha256 } = this.manifest;
 
     const urlResult = await this.deps.api.post<{ url: string; expiresAt: number }>(
       '/payload/download-url',
@@ -157,7 +212,7 @@ export class PayloadManager {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        if (signal.aborted) return { ok: false, error: mkErr('E_INTERNAL') };
         chunks.push(Buffer.from(value));
         received += value.byteLength;
         const elapsed = (Date.now() - startTime) / 1000;
@@ -175,6 +230,11 @@ export class PayloadManager {
 
     const buf = Buffer.concat(chunks);
     if (buf.length !== size) return { ok: false, error: mkErr('E_PAYLOAD_SIZE') };
+
+    // sha256 is the only file-integrity anchor after decryption strips the AEAD tag.
+    const actual = crypto.createHash('sha256').update(buf).digest('hex');
+    if (actual !== sha256) return { ok: false, error: mkErr('E_CHECKSUM') };
+
     return { ok: true, value: buf };
   }
 
@@ -235,10 +295,16 @@ export class PayloadManager {
 
   // ── waitForTarget ─────────────────────────────────────────────────────────
 
-  async waitForTarget(timeoutMs = DEFAULT_TARGET_TIMEOUT_MS): Promise<Result<void>> {
+  /**
+   * Polls until TARGET_PROCESS is running or the deadline expires.
+   * On timeout, cleanup() is called — this instance must not be reused afterwards.
+   * @param signal - Abort to cancel early (also triggers timeout path and cleanup).
+   */
+  async waitForTarget(timeoutMs = DEFAULT_TARGET_TIMEOUT_MS, signal?: AbortSignal): Promise<Result<void>> {
     const isRunning = this.deps.isRunning ?? defaultIsRunning;
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (signal?.aborted) break;
       if (await isRunning(TARGET_PROCESS)) return { ok: true, value: undefined };
       await new Promise<void>(r => setTimeout(r, 1000));
     }
@@ -275,7 +341,28 @@ export class PayloadManager {
 
   // ── heartbeat ─────────────────────────────────────────────────────────────
 
+  /**
+   * Starts the heartbeat listener and returns a Promise<Result<void>> that resolves
+   * when the session ends (revoked, unreachable timeout, or aborted via cleanup).
+   *
+   * Race-free usage:
+   *   const done = manager.heartbeat();
+   *   await manager.heartbeatReady;   // port is set now — safe to call launch()
+   *   await manager.launch(filePath, env);
+   *   const result = await done;      // wait for session end
+   *
+   * Heartbeat protocol (payload → loader):
+   *   1. POST /hello { nonce }   → { token, expiresAt }   nonce check; issues beat token
+   *   2. POST /beat  { token }   → loader validates token, then calls /session/validate.
+   *      - Backend ok            → { ok: true };  deadline reset to HEARTBEAT_DEAD_MS.
+   *      - Backend unreachable   → { ok: true };  deadline shortened to HEARTBEAT_GRACE_MS.
+   *      - Session invalid       → { ok: false }; cleanup() + E_SESSION_LOST.
+   *   3. No /beat within HEARTBEAT_DEAD_MS → cleanup() + E_SESSION_LOST.
+   */
   heartbeat(intervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS): Promise<Result<void>> {
+    let resolveReady!: () => void;
+    this.heartbeatReady = new Promise<void>(r => { resolveReady = r; });
+
     return new Promise(resolve => {
       let resolved = false;
       const resolveOnce = (v: Result<void>) => {
@@ -286,18 +373,23 @@ export class PayloadManager {
       this.heartbeatAbort = new AbortController();
       const { signal } = this.heartbeatAbort;
 
-      const resetDeadline = () => {
+      const setDeadline = (ms: number) => {
         clearTimeout(deadlineTimer);
         deadlineTimer = setTimeout(async () => {
           await this.cleanup();
           resolveOnce({ ok: false, error: mkErr('E_SESSION_LOST') });
-        }, HEARTBEAT_DEAD_MS);
+        }, ms);
       };
+
+      // Beat token issued on /hello, consumed (single-use) on /beat.
+      let beatToken: string | null = null;
+      let beatTokenExpiry = 0;
 
       const server = http.createServer((req, res) => {
         let body = '';
         req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-        req.on('end', () => {
+        req.on('end', async () => {
+
           if (req.method === 'POST' && req.url === '/hello') {
             let parsed: Record<string, unknown> = {};
             try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* ignore */ }
@@ -306,15 +398,52 @@ export class PayloadManager {
               res.end(JSON.stringify({ ok: false }));
               return;
             }
-            const token = crypto.randomBytes(16).toString('hex');
-            const expiresAt = Date.now() + intervalMs * 4;
+            beatToken = crypto.randomBytes(16).toString('hex');
+            beatTokenExpiry = Date.now() + intervalMs * 4;
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ token, expiresAt }));
-            resetDeadline();
+            res.end(JSON.stringify({ token: beatToken, expiresAt: beatTokenExpiry }));
+            setDeadline(HEARTBEAT_DEAD_MS);
+
           } else if (req.method === 'POST' && req.url === '/beat') {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true }));
-            resetDeadline();
+            // Validate the beat token the payload received from /hello.
+            let parsed: Record<string, unknown> = {};
+            try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* ignore */ }
+            if (!beatToken || parsed['token'] !== beatToken || Date.now() > beatTokenExpiry) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false }));
+              return;
+            }
+            beatToken = null; // single-use
+
+            // Check session validity with the backend on every beat.
+            let sessionValid: boolean | null = null;
+            try {
+              const vr = await this.deps.api.post<{ valid: boolean }>(
+                '/session/validate',
+                { token: this.deps.sessionToken, hwid: this.deps.hwid },
+              );
+              sessionValid = vr.ok ? vr.value.valid : false;
+            } catch {
+              sessionValid = null; // unreachable — grace
+            }
+
+            if (sessionValid === null) {
+              // Backend unreachable: shorten deadline but don't kill yet.
+              setDeadline(HEARTBEAT_GRACE_MS);
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: true }));
+            } else if (!sessionValid) {
+              // Respond before cleanup so the payload receives the rejection.
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false }));
+              await this.cleanup();
+              resolveOnce({ ok: false, error: mkErr('E_SESSION_LOST') });
+            } else {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: true }));
+              setDeadline(HEARTBEAT_DEAD_MS);
+            }
+
           } else {
             res.writeHead(404).end();
           }
@@ -325,7 +454,8 @@ export class PayloadManager {
 
       server.listen(0, '127.0.0.1', () => {
         this.heartbeatPort = (server.address() as { port: number }).port;
-        resetDeadline();
+        setDeadline(HEARTBEAT_DEAD_MS);
+        resolveReady(); // unlock launch()
       });
 
       signal.addEventListener('abort', () => {
@@ -354,12 +484,16 @@ export class PayloadManager {
     }
 
     if (this.materializedPath) {
-      try { fs.unlinkSync(this.materializedPath); } catch { /* already gone */ }
+      const p = this.materializedPath;
       this.materializedPath = null;
+      await unlinkRetry(p);
     }
 
     try {
-      await this.deps.api.post('/session/revoke', { token: this.deps.sessionToken });
+      await this.deps.api.post('/session/revoke', {
+        token: this.deps.sessionToken,
+        hwid: this.deps.hwid,
+      });
     } catch { /* best effort */ }
 
     if (this.heartbeatAbort) {

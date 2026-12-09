@@ -55,9 +55,10 @@ function makeManifestFields(overrides = {}) {
 }
 
 function signManifest(fields) {
-  // Must match payload.ts canonicalize: JSON.stringify(fields, sortedKeys)
-  const sorted = JSON.stringify(fields, Object.keys(fields).sort());
-  const signature = crypto.sign(null, Buffer.from(sorted, 'utf8'), sigPriv).toString('base64');
+  // Must match payload.ts canonicalize: sort entries alphabetically, then JSON.stringify.
+  const { signature: _sig, ...rest } = fields;
+  const sorted = Object.fromEntries(Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const signature = crypto.sign(null, Buffer.from(JSON.stringify(sorted), 'utf8'), sigPriv).toString('base64');
   return { ...fields, signature };
 }
 
@@ -143,9 +144,10 @@ test('tampered manifest: E_MANIFEST_SIGNATURE before any download request', asyn
   assert.equal(w.calls.filter(c => c.path === '/payload/download-url').length, 0);
 });
 
-test('download with correct size returns Buffer', async () => {
+test('download with correct sha256 returns Buffer', async () => {
   const payload = Buffer.from('hello-payload');
-  const fields = makeManifestFields({ size: payload.length });
+  const sha256 = crypto.createHash('sha256').update(payload).digest('hex');
+  const fields = makeManifestFields({ size: payload.length, sha256 });
   const manifest = signManifest(fields);
 
   const w = await fakeServer({
@@ -166,9 +168,30 @@ test('download with correct size returns Buffer', async () => {
   assert.deepEqual([...r.value], [...payload]);
 });
 
+test('download: sha256 mismatch → E_CHECKSUM', async () => {
+  const payload = Buffer.from('hello-payload');
+  // Manifest signed with wrong sha256 — the signed hash does not match the actual bytes.
+  const fields = makeManifestFields({ size: payload.length, sha256: 'deadbeef' });
+  const manifest = signManifest(fields);
+
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+    '/payload/download-url': (_u, send) => send(200, { ok: true, url: 'http://fake/file', expiresAt: 0 }),
+  });
+
+  const fakeFetch = async (_url, _init) => new Response(payload);
+  const manager = new mod.PayloadManager(makeDeps(w.base, fakeFetch));
+  await manager.fetchManifest();
+  const r = await manager.download(new AbortController().signal);
+  await w.close();
+
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_CHECKSUM');
+});
+
 test('download: size mismatch → E_PAYLOAD_SIZE', async () => {
   const payload = Buffer.from('hello-payload');
-  // Manifest claims a different size
+  // Manifest claims a different size — size check fires before sha256 check.
   const fields = makeManifestFields({ size: 999 });
   const manifest = signManifest(fields);
 
