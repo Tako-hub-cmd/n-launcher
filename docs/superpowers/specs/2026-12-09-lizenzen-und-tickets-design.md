@@ -1,6 +1,6 @@
 # Lizenzschlüssel und Tickets über den Discord-Bot
 
-Stand: 2026-12-09 · Status: Entwurf, wartet auf Freigabe
+Stand: 2026-12-09 · Status: freigegeben am 2026-12-09
 
 ## Worum es geht
 
