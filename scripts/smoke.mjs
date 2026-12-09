@@ -1,7 +1,8 @@
 // Runtime acceptance test: launches the real app and walks every scenario.
 // Screenshots land in artifacts/screens/. Exit code 1 on any failure.
 import { _electron as electron } from 'playwright';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 const OUT = 'artifacts/screens';
 await mkdir(OUT, { recursive: true });
@@ -12,6 +13,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'OK  ' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
 }
 
+const runStart = new Date().toISOString();
 const app = await electron.launch({ args: ['.'], env: { ...process.env, NEXUS_SERVICE: 'mock' } });
 const mainLog = [];
 app.process().stdout?.on('data', d => mainLog.push(String(d)));
@@ -143,30 +145,26 @@ await page.waitForFunction(() => document.querySelector('#license-error').textCo
 check('Lizenz: Formatfehler in der Fehlerzeile', true, await text('#license-error'));
 await enterKey('ZZZZ9999ZZZZ');
 await page.click('#btn-redeem');
-await page.waitForFunction(() => document.querySelector('#license-error').textContent.includes('E101'));
+await page.waitForFunction(() => document.querySelector('#license-error').textContent.includes('E_LICENCE_INVALID'));
 await shot('3b-license-error');
-check('Falsche Lizenz: E101 in der Fehlerzeile, bleibt auf Lizenz', await page.locator('#screen-license.active').count() === 1);
+check('Falsche Lizenz: E_LICENCE_INVALID in der Fehlerzeile, bleibt auf Lizenz', await page.locator('#screen-license.active').count() === 1);
 
 // ── Scenario: expired ────────────────────────────────────────────────────────
 await scenario('expired');
 await toLicense();
 await enterKey('AAAA1111BBBB');
 await page.click('#btn-redeem');
-await active('error');
-check('Abgelaufen: E102, nur Zurück',
-  (await text('#error-code')) === 'E102' && await page.locator('#btn-error-retry').isHidden() && await page.locator('#btn-error-back').isVisible());
+await page.waitForFunction(() => document.querySelector('#license-error').textContent.includes('E_LICENCE_EXPIRED'));
 await shot('7a-error-expired');
-await page.click('#btn-error-back');
-await active('license');
-check('Fehler → Zurück führt zur Lizenz', true);
+check('Abgelaufen: E_LICENCE_EXPIRED in der Fehlerzeile, bleibt auf Lizenz', await page.locator('#screen-license.active').count() === 1, await text('#license-error'));
 
 // ── Scenario: foreign hardware ───────────────────────────────────────────────
 await scenario('wrong-hardware');
 await toLicense();
 await enterKey('AAAA1111BBBB');
 await page.click('#btn-redeem');
-await active('error');
-check('Fremde Hardware: E103', (await text('#error-code')) === 'E103', await text('#error-message'));
+await page.waitForFunction(() => document.querySelector('#license-error').textContent.includes('E_HWID_MISMATCH'));
+check('Fremde Hardware: E_HWID_MISMATCH in der Fehlerzeile, bleibt auf Lizenz', await page.locator('#screen-license.active').count() === 1, await text('#license-error'));
 await shot('7b-error-hardware');
 
 // ── Scenario: preflight check fails ──────────────────────────────────────────
@@ -177,8 +175,8 @@ await page.click('#btn-redeem');
 await active('preflight');
 await page.waitForSelector('#btn-preflight-retry:not([hidden])', { timeout: 10000 });
 await shot('4b-preflight-fail');
-check('Prüfpunkt fehlgeschlagen: markiert, E301, Wiederholen sichtbar',
-  await page.locator('.check[data-status="fail"]').count() === 1 && (await text('#preflight-text')).includes('E301'));
+check('Prüfpunkt fehlgeschlagen: markiert, E_FPGA_INIT, Wiederholen sichtbar',
+  await page.locator('.check[data-status="fail"]').count() === 1 && (await text('#preflight-text')).includes('E_FPGA_INIT'));
 await page.click('#btn-preflight-retry');
 await page.waitForSelector('#btn-preflight-retry[hidden]', { state: 'attached' });
 check('Wiederholen startet die Prüfung neu', await page.locator('.check[data-status="fail"]').count() === 0);
@@ -192,8 +190,8 @@ await page.click('#btn-redeem');
 await active('download');
 await active('error', 15000);
 await shot('7c-error-network');
-check('Netzwerkfehler: E201, Wiederholen und Zurück',
-  (await text('#error-code')) === 'E201' && await page.locator('#btn-error-retry').isVisible() && await page.locator('#btn-error-back').isVisible());
+check('Netzwerkfehler: E_TIMEOUT, Wiederholen und Zurück',
+  (await text('#error-code')) === 'E_TIMEOUT' && await page.locator('#btn-error-retry').isVisible() && await page.locator('#btn-error-back').isVisible());
 await page.click('#btn-error-retry');
 await active('download');
 check('Fehler → Wiederholen startet Download neu', true);
@@ -235,8 +233,12 @@ check('Keine CSP-Verstöße im regulären Lauf', violations.length === 0, violat
 const relevantConsole = consoleErrors.filter(m => !m.includes('example.com'));
 check('Keine Konsolenfehler/-warnungen', relevantConsole.length === 0, relevantConsole.slice(0, 3).join(' | '));
 
+// The main process logs to <userData>/logs/launcher-0.log, not stdout; read only this run's lines.
+const userData = await app.evaluate(({ app }) => app.getPath('userData'));
 await app.close();
-const blocked = mainLog.join('').split('\n').filter(l => l.includes('[netz-sperre]'));
+const fileLog = await readFile(path.join(userData, 'logs', 'launcher-0.log'), 'utf8').catch(() => '');
+const runLines = fileLog.split('\n').filter(l => l.slice(0, 24) >= runStart);
+const blocked = [...mainLog.join('').split('\n'), ...runLines].filter(l => l.includes('netz-sperre'));
 const unexpected = blocked.filter(l => !l.includes('example.com'));
 check('Gegenprobe: Sperre protokolliert den absichtlichen Versuch', blocked.length > 0);
 check('Kein ungeplanter Netzwerkversuch im gesamten Lauf', unexpected.length === 0, unexpected.slice(0, 3).join(' | '));

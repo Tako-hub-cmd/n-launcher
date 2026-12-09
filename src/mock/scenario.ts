@@ -33,7 +33,7 @@ export const ERRORS = {
   hwidMismatch: { code: 'E_HWID_MISMATCH', message: 'Diese Lizenz ist an ein anderes Gerät gebunden. Nutzung auf 2 Geräten pro 30 Tage begrenzt.' },
   hwidQuota: { code: 'E_HWID_QUOTA', message: 'Gerätewechsel-Kontingent aufgebraucht. Wende dich an den Support.' },
   guildMissing: { code: 'E_GUILD_MISSING', message: 'Du bist kein Mitglied unseres Discord-Servers.' },
-  network: { code: 'E_CHECKSUM', message: 'Die Verbindung zum Downloadserver wurde unterbrochen. Prüfe deine Internetverbindung.' },
+  network: { code: 'E_TIMEOUT', message: 'Die Verbindung zum Downloadserver wurde unterbrochen. Prüfe deine Internetverbindung.' },
   preflight: { code: 'E_FPGA_INIT', message: 'FPGA konnte nicht initialisiert werden. Trenne das Gerät und schließe es erneut an.' },
 } satisfies Record<string, ServiceError>;
 
