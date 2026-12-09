@@ -28,6 +28,16 @@ function holdBatches(env, n) {
   };
 }
 
+/** Runs `action` once, right before the next DB.batch: after the caller's pre-checks, before its write. */
+function beforeNextBatch(env, action) {
+  const original = env.DB.batch.bind(env.DB);
+  env.DB.batch = async stmts => {
+    env.DB.batch = original;
+    await action();
+    return original(stmts);
+  };
+}
+
 async function allText(env, table) {
   const { results } = await env.DB.prepare(`SELECT * FROM ${table}`).all();
   return JSON.stringify(results);
@@ -226,6 +236,42 @@ test('foreign device keeps key unspent', async () => {
   assert.equal(info.revoked, false);
   const row = await env.DB.prepare('SELECT expires_at FROM licences WHERE discord_id = ?').bind('A').first();
   assert.equal(row.expires_at, 2000 + 604800, 'licence not extended');
+});
+
+test('revoke landing between pre-check and batch keeps key unspent', async () => {
+  const { redeemKey, revokeKey, keyInfo } = await L();
+  const env = createEnv();
+  const a = await oneKey(env, '1w');
+  const b = await oneKey(env, '1d');
+  await redeemKey(env, { discordId: 'A', rawKey: a, hwid: H1, now: 2000 });
+  beforeNextBatch(env, async () => {
+    assert.equal(await revokeKey(env, { rawKey: a, by: 'admin', now: 2001 }), 'licence');
+  });
+  assert.deepEqual(await redeemKey(env, { discordId: 'A', rawKey: b, hwid: H1, now: 2002 }),
+    { ok: false, code: 'E_LICENCE_REVOKED' });
+  const info = await keyInfo(env, b, 2002);
+  assert.equal(info.redeemedBy, null);
+  assert.equal(info.revoked, false);
+  const row = await env.DB.prepare('SELECT expires_at FROM licences WHERE discord_id = ?').bind('A').first();
+  assert.equal(row.expires_at, 2000 + 604800, 'licence not extended');
+});
+
+test('two devices racing on an unbound account: one wins, the other key stays unspent', async () => {
+  const { redeemKey, keyInfo, licenceState } = await L();
+  const env = createEnv();
+  const a = await oneKey(env, '1w');
+  const b = await oneKey(env, '1d');
+  holdBatches(env, 2);
+  const res = await Promise.all([
+    redeemKey(env, { discordId: 'A', rawKey: a, hwid: H1, now: 2000 }),
+    redeemKey(env, { discordId: 'A', rawKey: b, hwid: H2, now: 2000 }),
+  ]);
+  assert.equal(res.filter(r => r.ok).length, 1);
+  assert.deepEqual(res.find(r => !r.ok), { ok: false, code: 'E_HWID_MISMATCH' });
+  const [winKey, loseKey, winHwid] = res[0].ok ? [a, b, H1] : [b, a, H2];
+  assert.equal((await keyInfo(env, winKey, 2000)).redeemedBy, 'A');
+  assert.equal((await keyInfo(env, loseKey, 2000)).redeemedBy, null);
+  assert.equal((await licenceState(env, { discordId: 'A', hwid: winHwid, now: 2001 })).status, 'active');
 });
 
 test('revoked key → E_LICENCE_REVOKED; revoke and unrevoke a licence', async () => {

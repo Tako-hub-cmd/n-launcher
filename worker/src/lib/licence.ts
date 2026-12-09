@@ -91,14 +91,26 @@ async function findLicence(env: Env, discordId: string): Promise<LicenceRow | nu
 // - while active the higher-rank tier is kept; after expiry the new key's tier replaces it;
 // - lifetime (expires_at NULL) is final;
 // - the first redemption binds hwid; a bound hwid is never overwritten here.
+// Parameters of both statements: ?1 discordId, ?2 now, ?3 hwid, ?4 key hash.
+//
+// Both statements carry the same guard, so in the one batch transaction either both write or
+// neither does. The upsert runs first; what it writes (an existing or new licence bound to ?3,
+// revoked_at untouched) does not change the guard's value for the consume UPDATE after it.
+const KEY_GUARD_SQL =
+  'licence_keys.key_hash = ?4 AND licence_keys.redeemed_by IS NULL AND licence_keys.revoked_at IS NULL';
+const ACCOUNT_GUARD_SQL = `NOT EXISTS (
+  SELECT 1 FROM licences AS l
+  WHERE l.discord_id = ?1 AND (l.revoked_at IS NOT NULL OR (l.hwid IS NOT NULL AND l.hwid <> ?3))
+)`;
+
 const UPSERT_LICENCE_SQL = `
   INSERT INTO licences (discord_id, tier, expires_at, hwid)
   SELECT ?1,
-         CASE WHEN k.tier IN (${TIER_IN_SQL}) THEN k.tier END,
-         ?2 + ${secondsSql('k.tier')},
+         CASE WHEN licence_keys.tier IN (${TIER_IN_SQL}) THEN licence_keys.tier END,
+         ?2 + ${secondsSql('licence_keys.tier')},
          ?3
-  FROM licence_keys k
-  WHERE k.key_hash = ?4 AND changes() = 1
+  FROM licence_keys
+  WHERE ${KEY_GUARD_SQL} AND ${ACCOUNT_GUARD_SQL}
   ON CONFLICT(discord_id) DO UPDATE SET
     tier = CASE
       WHEN licences.expires_at IS NULL THEN licences.tier
@@ -115,6 +127,11 @@ const UPSERT_LICENCE_SQL = `
   RETURNING tier, expires_at
 `;
 
+const CONSUME_KEY_SQL = `
+  UPDATE licence_keys SET redeemed_by = ?1, redeemed_at = ?2
+  WHERE ${KEY_GUARD_SQL} AND ${ACCOUNT_GUARD_SQL}
+`;
+
 export async function redeemKey(
   env: Env,
   opts: { discordId: string; rawKey: string; hwid: string; now: number },
@@ -124,33 +141,40 @@ export async function redeemKey(
   if (!key) return { ok: false, code: 'E_LICENCE_INVALID' };
   if (!hwid) return { ok: false, code: 'E_HWID_MISMATCH' };
 
-  // Account checks first; on failure the key is left untouched.
+  // Account checks first, for the error code; on failure the key is left untouched.
+  // They are repeated as SQL guards in the batch, which is what makes the write safe.
   const licence = await findLicence(env, discordId);
   if (licence?.revoked_at != null) return { ok: false, code: 'E_LICENCE_REVOKED' };
   if (licence?.hwid != null && licence.hwid !== hwid) return { ok: false, code: 'E_HWID_MISMATCH' };
 
-  // The SQL condition on redeemed_by is the only guard against double redemption.
   const keyHash = await sha256hex(key);
-  const [consume, upsert] = await env.DB.batch([
-    env.DB.prepare(`
-      UPDATE licence_keys SET redeemed_by = ?, redeemed_at = ?
-      WHERE key_hash = ? AND redeemed_by IS NULL AND revoked_at IS NULL
-    `).bind(discordId, now, keyHash),
+  const [upsert, consume] = await env.DB.batch([
     env.DB.prepare(UPSERT_LICENCE_SQL).bind(discordId, now, hwid, keyHash),
+    env.DB.prepare(CONSUME_KEY_SQL).bind(discordId, now, hwid, keyHash),
   ]);
 
-  if (consume?.meta.changes !== 1) {
-    const row = await env.DB.prepare('SELECT revoked_at FROM licence_keys WHERE key_hash = ?')
-      .bind(keyHash).first<{ revoked_at: number | null }>();
-    return { ok: false, code: row?.revoked_at != null ? 'E_LICENCE_REVOKED' : 'E_LICENCE_INVALID' };
-  }
-
   const result = (upsert?.results as { tier: string; expires_at: number | null }[] | undefined)?.[0];
-  if (!result || !isTier(result.tier)) throw new Error('licence upsert returned no row');
+  const consumed = consume?.meta.changes === 1;
+  if (!result && !consumed) return { ok: false, code: await redeemFailureCode(env, keyHash, discordId, hwid) };
+  if (!result || !consumed || !isTier(result.tier)) {
+    throw new Error('licence redeem: upsert and consume disagree');
+  }
   await appendAuditRaw(env, discordId, 'licence_redeem', {
     key_hint: key.slice(-4), tier: result.tier, expires_at: result.expires_at,
   });
   return { ok: true, tier: result.tier, expiresAt: result.expires_at };
+}
+
+// After a batch that wrote nothing: which guard failed. Key state first, then the account.
+async function redeemFailureCode(env: Env, keyHash: string, discordId: string, hwid: string): Promise<string> {
+  const key = await env.DB.prepare('SELECT redeemed_by, revoked_at FROM licence_keys WHERE key_hash = ?')
+    .bind(keyHash).first<{ redeemed_by: string | null; revoked_at: number | null }>();
+  if (!key || key.redeemed_by !== null) return 'E_LICENCE_INVALID';
+  if (key.revoked_at !== null) return 'E_LICENCE_REVOKED';
+  const licence = await findLicence(env, discordId);
+  if (licence?.revoked_at != null) return 'E_LICENCE_REVOKED';
+  if (licence?.hwid != null && licence.hwid !== hwid) return 'E_HWID_MISMATCH';
+  return 'E_LICENCE_INVALID';
 }
 
 // ---- state -----------------------------------------------------------------------------------
@@ -269,27 +293,32 @@ export async function unrevokeLicence(env: Env, discordId: string): Promise<bool
 }
 
 // Unbinds the device. At most QUOTA_MAX resets (forced ones included) in QUOTA_WINDOW_S unless forced.
-// Quota check, log entry and unbinding happen in one batch, so concurrent resets cannot exceed it.
+// Quota check, unbinding and log entry happen in one batch, so concurrent resets cannot exceed it.
+// Both statements carry the same guard (parameters ?1 discordId, ?3 forced, ?4 now). The UPDATE runs
+// first because it does not change the guard's value; the INSERT after it would (it adds a reset).
+const RESET_GUARD_SQL = `EXISTS (SELECT 1 FROM licences WHERE discord_id = ?1)
+  AND (?3 = 1 OR (SELECT COUNT(*) FROM hwid_resets
+                  WHERE discord_id = ?1 AND created_at > ?4 - ${QUOTA_WINDOW_S}) < ${QUOTA_MAX})`;
+
 export async function resetDevice(
   env: Env,
   opts: { discordId: string; by: string; force: boolean; now: number },
 ): Promise<'reset' | 'quota' | 'no_licence'> {
   const { discordId, by, now } = opts;
   const forced = opts.force ? 1 : 0;
-  const [log] = await env.DB.batch([
-    env.DB.prepare(`
-      INSERT INTO hwid_resets (discord_id, reset_by, forced, created_at)
-      SELECT ?1, ?2, ?3, ?4
-      WHERE EXISTS (SELECT 1 FROM licences WHERE discord_id = ?1)
-        AND (?3 = 1 OR (SELECT COUNT(*) FROM hwid_resets
-                        WHERE discord_id = ?1 AND created_at > ?4 - ${QUOTA_WINDOW_S}) < ${QUOTA_MAX})
-    `).bind(discordId, by, forced, now),
+  const [unbind, log] = await env.DB.batch([
     env.DB.prepare(`
       UPDATE licences SET hwid = NULL, hwid_changes = hwid_changes + 1
-      WHERE discord_id = ? AND changes() = 1
-    `).bind(discordId),
+      WHERE discord_id = ?1 AND ${RESET_GUARD_SQL}
+    `).bind(discordId, by, forced, now),
+    env.DB.prepare(`
+      INSERT INTO hwid_resets (discord_id, reset_by, forced, created_at)
+      SELECT ?1, ?2, ?3, ?4 WHERE ${RESET_GUARD_SQL}
+    `).bind(discordId, by, forced, now),
   ]);
-  if (log?.meta.changes === 1) {
+  const unbound = unbind?.meta.changes === 1;
+  if (unbound !== (log?.meta.changes === 1)) throw new Error('resetDevice: unbind and log disagree');
+  if (unbound) {
     await appendAuditRaw(env, by, 'licence_device_reset', { discord_id: discordId, forced: opts.force });
     return 'reset';
   }
