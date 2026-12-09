@@ -77,7 +77,7 @@ Jedes Emoji hat genau eine Bedeutung und wird nur dafür benutzt.
 | `nx_lock` | Privat, schließen | Knopf „Ticket schließen" |
 
 Die zehn letzten kamen mit dem Redesign 2026-12 dazu (`discord/design/`), zusammen 36 von 50 Plätzen.
-`setup.mjs` kennt sie noch nicht (`EMOJI_NAMES` in `discord/setup/lib.mjs`).
+`setup.mjs` lädt alle 36 hoch (`EMOJI_NAMES` in `discord/setup/lib.mjs`).
 
 Aufzählungen: `nx_arrow` als Zeichen, Zustands-Emojis nur dort, wo ein Zustand gemeint ist.
 In einer Liste höchstens ein Emoji pro Zeile.
@@ -154,6 +154,79 @@ Damit die Tickets funktionieren, braucht der Bot drei weitere Rechte: „Private
 „Threads verwalten". Außerdem zieht ein privater Thread die Rollen Team und Admin nur über eine Erwähnung hinein; das geht,
 wenn die Rolle erwähnbar ist oder der Bot „@everyone, @here und alle Rollen erwähnen" hat. Fehlt eines davon, nennt der Plan es
 mit „Warnung", der Beitrag wird trotzdem gesetzt. Für Kanal-Überschreibungen von #tickets gilt dasselbe wie oben: nicht geprüft.
+
+## Neuaufbau nach dem Redesign (`--redesign`)
+
+Baut den Server nach `docs/superpowers/specs/2026-12-09-discord-redesign-proposal.md` um: Rollen (mit Kunde),
+Emojis, Kategorien und Kanäle aus `discord/design/structure.mjs` mit Thema, Position und Rechten, Server-Bilder
+und die angehefteten Beiträge aus `discord/design/embeds.mjs` als Embeds mit Kopfbild. Reihenfolge eines Laufs:
+alte Kanäle löschen (nur mit `--delete-old`), Rollen, Emojis, Sticker, Kanäle, Bilder, Beiträge.
+Ohne `--apply` wird nur gelesen. Den Token liest das Skript wie oben aus `DISCORD_BOT_TOKEN` oder `worker/.dev.vars`.
+
+```powershell
+# 1. Plan ansehen (ändert nichts). Zeigt auch, was mit --delete-old gelöscht würde.
+node discord/setup/setup.mjs --redesign
+node discord/setup/setup.mjs --redesign --delete-old           # Plan inklusive Löschliste, ändert ebenfalls nichts
+
+# 2. Neu aufbauen, ohne etwas zu löschen. Alte Kanäle bleiben stehen („bleibt").
+node discord/setup/setup.mjs --redesign --apply
+
+# 3. Neu aufbauen und alte Kanäle löschen (Sicherung der Einstellungen vorher).
+node discord/setup/setup.mjs --redesign --apply --delete-old
+node discord/setup/setup.mjs --redesign --apply --delete-old --keep memes,1234567890   # diese Kanäle behalten
+
+# 4. #download nachholen, sobald Adresse und Setup-Datei feststehen (nur der Beitrag-Schritt).
+node discord/setup/setup.mjs --redesign --only posts --download-url https://… --download-file C:\Pfad\Nexus-Setup.exe
+node discord/setup/setup.mjs --redesign --only posts --download-url https://… --download-file C:\Pfad\Nexus-Setup.exe --apply
+
+# 5. Rücknahme (Grenzen unten)
+node discord/setup/setup.mjs --rollback
+node discord/setup/setup.mjs --rollback --apply
+```
+
+| Schalter | Wirkung |
+|---|---|
+| `--redesign` | Neuaufbau statt der alten Einrichtung; Schritte für `--only`: `delete`, `roles`, `emojis`, `stickers`, `channels`, `images`, `posts` |
+| `--delete-old` | löscht mit `--apply` alle Kanäle und Kategorien, die nicht zum neuen Aufbau gehören |
+| `--keep a,b` | Kanäle oder Kategorien (Name oder ID), die nie gelöscht werden |
+| `--download-url`, `--download-file` | Adresse der Setup-Datei und die Datei selbst (Größe und SHA-256 werden daraus berechnet); auch `DOWNLOAD_URL`, `DOWNLOAD_FILE` |
+| `--download-version` | Version im #download-Beitrag; Standard ist `version` aus `package.json`, auch `DOWNLOAD_VERSION` |
+
+**Was übernommen wird:** Vorhandene Kanäle mit passendem Namen (auch `rules`, `general`, `logs` …) oder mit der ID
+aus `FAQ_CHANNEL_ID`, `RULES_CHANNEL_ID`, `ERROR_CHANNEL_ID`, `TICKET_CHANNEL_ID`, `DOWNLOAD_CHANNEL_ID` werden umbenannt
+und verschoben statt neu angelegt; ihre ID und ihr Verlauf bleiben. So behält der Worker sein `TICKET_CHANNEL_ID`.
+Der Regelkanal von Discord wird zu 📕・regeln, der Community-Updates-Kanal zu 📋・log. Bei zwei gleich guten
+Kandidaten nimmt das Skript keinen und sagt es. Die alten Textbeiträge in #faq, #regeln, #fehlercodes und #tickets
+werden in die neue Form bearbeitet (gleiche Nachricht, bleibt angeheftet), nicht doppelt gepostet.
+Nach dem Lauf stehen `TICKET_CHANNEL_ID`, `TEAM_ROLE_ID` und `ADMIN_ROLE_ID` für `worker/wrangler.toml` in der Ausgabe.
+
+**Absicherung beim Löschen:**
+
+- Gelöscht wird nur mit `--apply --delete-old`. Ohne `--delete-old` listet der Plan dieselben Kanäle mit „bleibt".
+- Der Plan nennt jeden Kanal mit Typ, Kategorie und Zahl der Nachrichten (bis 100 gezählt).
+- Vor dem ersten Löschen schreibt das Skript `backup/deleted-channels-<Zeit>.json`: Name, Typ, Thema, Kategorie, Position,
+  Rechte, Slowmode, bei Sprachkanälen Bitrate. Ohne diese Datei wird nichts gelöscht.
+- Nie gelöscht: Regel-, Community-Updates-, Systemnachrichten- und Sicherheitskanal des Servers, alles aus `--keep` und
+  Kategorien, in denen so ein Kanal liegt. Rollen werden nie gelöscht, nur die vom Neuaufbau angelegten bei der Rücknahme.
+- Gelöschte Kanäle stehen im Journal unter `deleted`.
+
+**Grenzen der Rücknahme (`--rollback --apply`):**
+
+- **Gelöschte Kanäle kommen nicht zurück.** Ihre Nachrichten sind weg; die Einstellungen stehen in der Sicherungsdatei
+  und müssen bei Bedarf von Hand neu angelegt werden (neue ID).
+- Vom Neuaufbau angelegte Kanäle, Kategorien und Rollen werden gelöscht, samt allem, was Mitglieder dort inzwischen geschrieben haben.
+- Übernommene Kanäle bekommen Name, Thema, Kategorie, Position und Rechte von vorher zurück; gibt es die alte Kategorie
+  nicht mehr, steht der Kanal ohne Kategorie da. Geänderte Rollen bekommen Farbe und „getrennt anzeigen" zurück,
+  Icons aus `backup/`. Die Rollen-Reihenfolge wird nicht zurückgestellt.
+- Die Beiträge werden gelöscht, auch die alten Textbeiträge, die in die neue Form bearbeitet wurden.
+
+**Bedingungen:** Banner und Rollen-Icons brauchen Boost-Stufe 2, der Einladungs-Hintergrund Stufe 1. Darunter
+überspringt das Skript sie mit einer Warnung, alles andere läuft; nach dem Boost denselben Befehl erneut ausführen.
+Ankündigungskanäle und das Forum #vorschläge brauchen die Community-Funktion, sonst werden es Textkanäle (Warnung).
+Der Bot braucht zusätzlich zu den Rechten oben „Kanäle verwalten" und „Rollen verwalten"; Discord lässt ihn in
+Kanalrechten nur vergeben, was er selbst hat, fehlende Rechte nennt der Plan. Ein zweiter Lauf legt nichts doppelt an,
+bearbeitet die Beiträge und lädt die Server-Bilder erneut hoch. Schlägt ein Schritt fehl, steht er mit ✗ in der Ausgabe,
+das Journal ist aktuell und derselbe Befehl setzt fort. `applied.json` und `backup/` danach committen.
 
 ## Dateien und Grenzen
 
