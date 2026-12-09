@@ -169,6 +169,7 @@
     "E_FW_MISMATCH":     { "message": "Firmware-Version stimmt nicht überein.",         "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": false },
     "E_FW_FLASH":        { "message": "Firmware-Flash fehlgeschlagen.",                 "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": true  },
     "E_BUSY":            { "message": "Eine Prüfung läuft bereits.",                    "recommendation": "Bitte warten und dann erneut versuchen.",                          "inline": false, "retryable": true  },
+    "E_FORBIDDEN":      { "message": "Keine Berechtigung für diese Aktion.",              "recommendation": "Wende dich an den Administrator.",                                "inline": false, "retryable": false },
     "E_NOT_IMPLEMENTED": { "message": "Funktion noch nicht implementiert.",              "recommendation": "Diese Funktion ist in der aktuellen Version noch nicht verfügbar.", "inline": false, "retryable": false }
   },
 

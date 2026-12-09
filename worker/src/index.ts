@@ -1,0 +1,55 @@
+import { apiError } from './errors.js';
+import { handleCallback, handleLogout, handleRefresh, handleStart } from './routes/auth.js';
+import { handleHealth } from './routes/health.js';
+import { handleValidate } from './routes/session.js';
+import type { Env } from './types.js';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+};
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    // CORS preflight
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const url = new URL(request.url);
+    const { pathname } = url;
+    const method = request.method;
+
+    let response: Response;
+
+    try {
+      if (pathname === '/health' && method === 'GET') {
+        response = await handleHealth(request, env);
+      } else if (pathname === '/auth/discord/start' && method === 'GET') {
+        response = await handleStart(request, env);
+      } else if (pathname === '/auth/discord/callback' && method === 'POST') {
+        response = await handleCallback(request, env);
+      } else if (pathname === '/auth/refresh' && method === 'POST') {
+        response = await handleRefresh(request, env);
+      } else if (pathname === '/auth/logout' && method === 'POST') {
+        response = await handleLogout(request, env);
+      } else if (pathname === '/session/validate' && method === 'GET') {
+        response = await handleValidate(request, env);
+      } else {
+        response = Response.json({ ok: false, error: { code: 'E_NOT_FOUND', message: 'Not found' } }, { status: 404 });
+      }
+    } catch (err) {
+      console.error('Unhandled error:', err);
+      response = apiError('E_INTERNAL', 'Internal server error');
+    }
+
+    // Attach CORS headers to every response.
+    const newHeaders = new Headers(response.headers);
+    for (const [k, v] of Object.entries(CORS_HEADERS)) newHeaders.set(k, v);
+    return new Response(response.body, {
+      status: response.status,
+      headers: newHeaders,
+    });
+  },
+} satisfies ExportedHandler<Env>;

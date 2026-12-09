@@ -1,0 +1,34 @@
+name = "n-launcher-api-staging"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+# Public vars — commit freely. Secrets go via `wrangler secret put`.
+[vars]
+DISCORD_CLIENT_ID  = "1190558638067163226"
+GUILD_ID           = "1560633581502599311"
+ADMIN_ROLE_ID      = "1570896411468243171"
+RELEASE_CHANNEL_ID = "1570896476517699674"
+DISCORD_INVITE     = "u9a7gHQYnH"
+
+# Staging D1 — fill database_id after `wrangler d1 create n-launcher-staging`
+[[d1_databases]]
+binding      = "DB"
+database_name = "n-launcher-staging"
+database_id  = "TODO_FILL_STAGING_DB_ID"
+
+[env.prod]
+name = "n-launcher-api-prod"
+main = "src/index.ts"
+
+[env.prod.vars]
+DISCORD_CLIENT_ID  = "1190558638067163226"
+GUILD_ID           = "1560633581502599311"
+ADMIN_ROLE_ID      = "1570896411468243171"
+RELEASE_CHANNEL_ID = "1570896476517699674"
+DISCORD_INVITE     = "u9a7gHQYnH"
+
+# Prod D1 — fill database_id after `wrangler d1 create n-launcher-prod`
+[[env.prod.d1_databases]]
+binding      = "DB"
+database_name = "n-launcher-prod"
+database_id  = "TODO_FILL_PROD_DB_ID"
