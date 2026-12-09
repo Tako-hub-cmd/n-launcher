@@ -27,7 +27,7 @@ import { POSTS as DESIGN_POSTS, TEMPLATES, resolveText } from '../design/embeds.
 import {
   STRUCTURE, ROLES, STRUCTURE_CHANNELS, TYPE_LABEL, permNames, accessSummary, overwritesFor, categoryAccess,
   sameOverwrites, matchStructure, planOld, channelBackup, colorInt, matchRole, postNeeds, footerText,
-  renderMessage, findByFooter, formatSize, targetType, mergeOverwrites, visibleSpecialChannels, wranglerValues, P as CH_PERM,
+  renderMessage, findByFooter, formatSize, targetType, mergeOverwrites, visibleSpecialChannels, catKey, wranglerValues, P as CH_PERM,
 } from './redesign.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -624,7 +624,7 @@ async function buildRedesignSteps(c) {
   const old = planOld(channels, match, { guild, keep: args.keep, force: args.force, protect, threads, threadErrors });
   const ids = {
     channels: Object.fromEntries(STRUCTURE_CHANNELS.map((ch) => [ch.key, match.byKey[ch.key]?.id ?? null])),
-    cats: Object.fromEntries(STRUCTURE.map((cat) => [cat.name, match.cats[cat.name]?.id ?? null])),
+    cats: Object.fromEntries(STRUCTURE.map((cat) => [catKey(cat), match.cats[catKey(cat)]?.id ?? null])),
     roles: Object.fromEntries(ROLES.map((r) => [r.key, matchRole(roles, r, journal)?.id ?? null])),
   };
   // In the plan, roles and categories this run creates have no ID yet: "neu" stands in, so the
@@ -683,7 +683,7 @@ async function buildRedesignSteps(c) {
       warnings.push(`#${ch.name} ist der ${what} und ${target ? 'würde' : 'ist'} für @everyone unsichtbar: Discord-Meldungen dort sieht kaum jemand. In den Servereinstellungen einen sichtbaren Kanal wählen.`);
     }
   }
-  if (!dl.ok) warnings.push(`#download wird nicht gepostet: ${dl.reason}. Alle anderen Beiträge werden gesetzt.`);
+  if (!dl.ok) warnings.push(`#download zeigt „bald verfügbar“ mit Preisen: ${dl.reason}. Mit Adresse und Datei wird derselbe Beitrag zum Download.`);
   for (const w of warnings) console.log(`Warnung: ${w}`);
   for (const n of match.notes) console.log(`Hinweis: ${n}`);
 
@@ -806,12 +806,12 @@ async function buildRedesignSteps(c) {
   };
 
   STRUCTURE.forEach((cat, ci) => {
-    const key = `cat:${cat.name}`;
-    const ex = match.cats[cat.name];
+    const key = `cat:${catKey(cat)}`;
+    const ex = match.cats[catKey(cat)];
     const access = categoryAccess(cat);
     const want = (plan = false) => ({ name: cat.name, type: 4, position: ci, permission_overwrites: owFor(access, ex, plan).overwrites });
     const rights = Object.keys(access).length ? accessSummary(access) : 'Rechte je Kanal';
-    const run = () => upsert(key, ex, want(), (id) => { ids.cats[cat.name] = id; });
+    const run = () => upsert(key, ex, want(), (id) => { ids.cats[catKey(cat)] = id; });
     if (ex) {
       existingStep(key, ex, ex.name === cat.name ? `Kategorie ${cat.name}` : `Kategorie ${ex.name} → ${cat.name} übernehmen`, run,
         changedFields(ex, want(true)), [rights, foreignNote(owFor(access, ex, true).foreign)]);
@@ -828,7 +828,7 @@ async function buildRedesignSteps(c) {
       // Voice channels have no topic.
       return { name: ch.name, type, ...(type === 2 ? {} : { topic }), parent_id: parent, position: ch.position, permission_overwrites: owFor(ch.access, ex, plan).overwrites };
     };
-    const where = `${TYPE_LABEL[type]} in ${ch.category}${type !== { text: 0, voice: 2, announcement: 5, forum: 15 }[ch.type] ? ` (Server ohne ${ch.type === 'forum' ? 'Community-Funktion' : 'Ankündigungskanäle'})` : ''}`;
+    const where = `${TYPE_LABEL[type]} in ${ch.categoryName}${type !== { text: 0, voice: 2, announcement: 5, forum: 15 }[ch.type] ? ` (Server ohne ${ch.type === 'forum' ? 'Community-Funktion' : 'Ankündigungskanäle'})` : ''}`;
     const run = () => upsert(ch.key, ex, want(topicFor(ch)), (id) => { ids.channels[ch.key] = id; });
     if (ex) {
       existingStep(ch.key, ex, ex.name === ch.name ? `Kanal ${ch.name}` : `Kanal #${ex.name} → ${ch.name} übernehmen`, run,
@@ -871,8 +871,9 @@ async function buildRedesignSteps(c) {
     let messages = post.messages;
     let skip = null;
     if (post.key === 'download') {
-      if (dl.ok) messages = TEMPLATES.download(dl.values);
-      else skip = `NICHT GEPOSTET: ${dl.reason}`;
+      // Without a release the channel still gets a post ("bald verfügbar", prices); the release
+      // later edits that same post (same footer area).
+      messages = dl.ok ? TEMPLATES.download(dl.values) : TEMPLATES.downloadSoon();
     }
     if (post.key === 'status') messages = TEMPLATES.statusBoard({ checked: String(Math.floor(Date.now() / 1000)), version });
     const chDef = STRUCTURE_CHANNELS.find((x) => x.key === post.channel);
@@ -979,7 +980,7 @@ async function buildRedesignSteps(c) {
   // Roles, categories and channels that are not (yet) in place according to the journal.
   const notReady = () => [
     ...ROLES.filter((r) => !ids.roles[r.key]).map((r) => `Rolle ${r.name}`),
-    ...STRUCTURE.filter((cat) => !(journal.channels[`cat:${cat.name}`]?.done && journal.channels[`cat:${cat.name}`].id === ids.cats[cat.name])).map((cat) => `Kategorie ${cat.name}`),
+    ...STRUCTURE.filter((cat) => !(journal.channels[`cat:${catKey(cat)}`]?.done && journal.channels[`cat:${catKey(cat)}`].id === ids.cats[catKey(cat)])).map((cat) => `Kategorie ${cat.name}`),
     ...STRUCTURE_CHANNELS.filter((ch) => !(journal.channels[ch.key]?.done && journal.channels[ch.key].id === ids.channels[ch.key])).map((ch) => ch.name),
   ];
   let ready = false;

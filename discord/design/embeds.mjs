@@ -116,19 +116,19 @@ function willkommen() {
   return pack([{
     color: COLOR.accent,
     title: 'Willkommen bei Nexus',
-    description: 'Nexus ist der Launcher für deine DMA-Karte. Lizenz, Download und Hilfe bekommst du hier, alles an einem Ort.',
+    description: 'Nexus ist der Launcher für deine DMA-Karte. Lizenz, Download und Support findest du hier, alles an einem Ort.',
     fields: [
       { name: 'In vier Schritten startklar', value: lines(
         `${e('nx_rules')} **1** Regeln lesen: ${ch('regeln')}`,
         `${e('nx_download')} **2** Launcher laden: ${ch('download')}`,
         `${e('nx_cart')} **3** Lizenz per Ticket kaufen: ${ch('tickets')}`,
-        `${e('nx_key')} **4** Im Launcher mit Discord anmelden und den Schlüssel einlösen`,
+        `${e('nx_key')} **4** Im Launcher mit Discord anmelden und unter **Lizenz einlösen** den Schlüssel eingeben`,
       ) },
       { name: 'Gut zu wissen', value: lines(
         `${e('nx_info')} Der Launcher startet nur, solange du auf diesem Server bist.`,
         `${e('nx_warn')} Das Team schreibt dir nie zuerst per DM. Solche Nachrichten sind Betrug.`,
       ) },
-      { name: 'Hilfe', value: `Zuerst ${ch('faq')} und ${ch('fehlercodes')}. Hilft das nicht, öffne ein Ticket in ${ch('tickets')}.` },
+      { name: 'Hilfe', value: `${e('nx_support')} Erst ${ch('faq')} und ${ch('fehlercodes')} ansehen. Hilft das nicht, öffne ein Ticket in ${ch('tickets')}.` },
     ],
   }], {
     area: 'Willkommen',
@@ -181,7 +181,7 @@ function faq() {
       fields: [
         q('Wie kaufe ich eine Lizenz?',
           `Öffne in ${ch('tickets')} ein Ticket und wähle **Lizenz kaufen**. Das Team klärt dort die Bezahlung und schickt dir den Schlüssel ins Ticket.`,
-          `Preise stehen in ${ch('download')}.`),
+          `Laufzeiten und Preise stehen in ${ch('tickets')}.`),
         q('Welche Laufzeiten gibt es?',
           '1 Tag, 3 Tage, 1 Woche, 1 Monat (30 Tage) und Lifetime. Die Laufzeit beginnt beim Einlösen, nicht beim Kauf.',
           'Ein weiterer Schlüssel verlängert eine laufende Lizenz.'),
@@ -336,6 +336,42 @@ function download({ version = v('version'), released = v('released'), size = v('
       linkButton('Herunterladen', url, 'nx_download'),
       linkButton('Lizenz kaufen', '{{url:#tickets}}', 'nx_cart'),
     )],
+  });
+}
+
+// #download before the first release: no version, size or checksum yet, so no download button.
+// Same footer area as download(), so the release later edits this post in place.
+function downloadSoon({ prices = PRICES } = {}) {
+  return pack([
+    {
+      color: COLOR.graphite,
+      title: 'Nexus Launcher · bald verfügbar',
+      description: lines(
+        'Der Launcher erscheint hier, mit Version, Prüfsumme und Download-Knopf. Lade ihn später nur aus diesem Kanal.',
+        '',
+        `${e('nx_bell')} Wähle im Onboarding **Benachrichtige mich**, dann erfährst du es zuerst.`,
+      ),
+      fields: [
+        { name: 'Voraussetzungen', value: lines(
+          `${e('nx_device')} Windows 10 oder 11, 64 Bit`,
+          `${e('nx_dma')} DMA-Karte, die die Vorprüfung besteht (${ch('faq')})`,
+          `${e('nx_key')} Lizenzschlüssel aus ${ch('tickets')}`,
+        ) },
+      ],
+    },
+    {
+      color: COLOR.accent,
+      title: 'Lizenzen und Preise',
+      description: `Die Laufzeit startet beim Einlösen. Kauf per Ticket in ${ch('tickets')}.`,
+      fields: [
+        ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${prices[t.key]}`, inline: true })),
+        { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
+      ],
+    },
+  ], {
+    area: 'Download',
+    files: ['headers/download.png'],
+    components: [row(linkButton('Lizenz kaufen', '{{url:#tickets}}', 'nx_cart'))],
   });
 }
 
@@ -595,7 +631,7 @@ export const POSTS = [
 ];
 
 // Template builders, for the setup script and the Worker.
-export const TEMPLATES = { download, statusBoard, incident, changelog, ankuendigung, fehlercodes, keyCreated };
+export const TEMPLATES = { download, downloadSoon, statusBoard, incident, changelog, ankuendigung, fehlercodes, keyCreated };
 
 // --- placeholder resolution ------------------------------------------------------------
 

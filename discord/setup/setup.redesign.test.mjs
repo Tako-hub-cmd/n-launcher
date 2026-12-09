@@ -203,7 +203,7 @@ test('dry run never writes and lists what would be deleted', async () => {
   assert.deepEqual(writes(fake.s.calls), [], 'plan must only read');
   assert.ok(!existsSync(join(dir, 'applied.json')), 'no journal written');
   assert.ok(plan.includes(`Journal und Sicherungen: ${dir}\n`), 'the plan names the state directory');
-  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 36, Sticker 5, Kanäle 19, Bilder 3, Beiträge 6\n/);
+  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 36, Sticker 5, Kanäle 19, Bilder 3, Beiträge 7\n/);
   assert.match(plan, /WIRD GELÖSCHT — 4 alte Kanäle und Kategorien.*nur mit --apply --delete-old/);
   assert.ok(plan.indexOf('WIRD GELÖSCHT') > plan.indexOf('Beiträge (angeheftet)'), 'deletion is the last section');
   assert.match(plan, /Nachrichten und Threads lassen sich NICHT sichern/);
@@ -216,18 +216,18 @@ test('dry run never writes and lists what would be deleted', async () => {
   assert.match(plan, /○\s+Kanal 📋・log anlegen/, 'the community-updates channel is not hidden inside #log');
   assert.match(plan, /○\s+Rolle Kunde anlegen\s+\(Farbe #F2F2F4, getrennt angezeigt, Icon role_kunde\.png im nächsten Schritt\)\n\s+○\s+Rollen-Icon Kunde\n/);
   assert.match(plan, /bleibt: Rolle Member\s+\(nicht im Vorschlag, wird nie gelöscht\)/);
-  assert.match(plan, /○\s+Kanal #faq → ❓・faq übernehmen\s+\(ändert: Name, Thema, Kategorie, Position, Rechte · Text in HILFE/);
+  assert.match(plan, /○\s+Kanal #faq → ❓・faq übernehmen\s+\(ändert: Name, Thema, Kategorie, Position, Rechte · Text in ✦ HILFE & SUPPORT/);
   assert.match(plan, /○\s+Kanal 💬・chat|Kanal #general → 💬・chat übernehmen/);
-  assert.match(plan, /○\s+Kanal 🛡️・team anlegen\s+\(Text in TEAM · @everyone — · Kunde — · Team schreiben · Admin verwalten\)/);
+  assert.match(plan, /○\s+Kanal 🛡️・team anlegen\s+\(Text in ✦ TEAM · @everyone — · Kunde — · Team schreiben · Admin verwalten\)/);
   assert.match(plan, /Beitrag faq in ❓・faq\s+\(1 Nachricht\(en\): 1 bearbeiten \(alter Textbeitrag wird ersetzt\)/);
   assert.match(plan, /Beitrag tickets in 🎫・tickets\s+\(.*Knöpfe: ticket:open/);
-  assert.match(plan, /Warnung: #download wird nicht gepostet: Download-Adresse fehlt/);
-  assert.match(plan, /–\s+Beitrag download in 💾・download\s+\(NICHT GEPOSTET/);
+  assert.match(plan, /Warnung: #download zeigt „bald verfügbar“ mit Preisen: Download-Adresse fehlt/);
+  assert.match(plan, /○\s+Beitrag download in 💾・download/);
 
   const withDelete = await run('--redesign', '--delete-old');
   assert.deepEqual(writes(fake.s.calls), [], 'a plan with --delete-old must only read as well');
   assert.match(withDelete, /○\s+Voraussetzung: alle Rollen, Kategorien und Kanäle des neuen Aufbaus stehen\s+\(vor diesem Lauf fehlen \d+; wird nach Rollen und Kanälen erneut geprüft\)/);
-  assert.match(withDelete, /Mit --apply schreibende Schritte \(höchstens\): .*Beiträge 6, Löschen 4\n/);
+  assert.match(withDelete, /Mit --apply schreibende Schritte \(höchstens\): .*Beiträge 7, Löschen 4\n/);
   assert.match(withDelete, /○\s+Sicherung der Einstellungen von 4 Kanälen und Kategorien schreiben/);
   assert.match(withDelete, /○\s+löschen: #offtopic \(Text, 3 Nachrichten\)/);
   assert.match(withDelete, /○\s+löschen: Kategorie VOICE/);
@@ -247,7 +247,7 @@ test('apply without --delete-old builds the structure, posts embeds and deletes 
   for (const ch of STRUCTURE_CHANNELS) {
     const found = byName(s, ch.name);
     assert.equal(found.length, 1, ch.name);
-    assert.equal(found[0].parent_id, byName(s, ch.category)[0].id, `${ch.name} in ${ch.category}`);
+    assert.equal(found[0].parent_id, byName(s, ch.categoryName)[0].id, `${ch.name} in ${ch.categoryName}`);
   }
   assert.equal(byName(s, '❓・faq')[0].id, '403', '#faq reused, ID kept');
   assert.equal(byName(s, '🎫・tickets')[0].id, '404', '#tickets reused: the worker keeps its TICKET_CHANNEL_ID');
@@ -255,7 +255,7 @@ test('apply without --delete-old builds the structure, posts embeds and deletes 
   assert.equal(byName(s, '📕・regeln')[0].id, '402');
   assert.equal(byName(s, '📣・ankündigungen')[0].type, 5);
   assert.equal(byName(s, '📮・vorschläge')[0].type, 15);
-  assert.match(byName(s, '❓・faq')[0].topic, /^<:nx_faq:\d+> Häufige Fragen/);
+  assert.match(byName(s, '❓・faq')[0].topic, /^<:nx_faq:\d+> Antworten zu Kauf/);
 
   // Roles: Kunde and Benachrichtigungen created, Admin recoloured, Member untouched.
   assert.equal(role(s, 'Kunde').color, 0xF2F2F4);
@@ -310,9 +310,13 @@ test('apply without --delete-old builds the structure, posts embeds and deletes 
   assert.equal(faq[1].content, 'Danke!');
   assert.equal(s.pins['403'], '9001');
 
-  // #download refused without a URL, everything else ran.
-  assert.equal(posted('💾・download').length, 0);
-  assert.match(out, /–\s+Beitrag download in 💾・download\s+\(NICHT GEPOSTET: Download-Adresse fehlt/);
+  // Without a URL #download gets the "bald verfügbar" post with prices and no download button.
+  const dlPost = posted('💾・download');
+  assert.equal(dlPost.length, 1);
+  assert.match(dlPost[0].embeds[0].title, /bald verfügbar/);
+  assert.match(JSON.stringify(dlPost[0].embeds), /60 €/);
+  assert.deepEqual(dlPost[0].components[0].components.map((b) => b.label), ['Lizenz kaufen']);
+  assert.match(out, /✓\s+Beitrag download in 💾・download/);
   assert.match(out, /TICKET_CHANNEL_ID = "404", TEAM_ROLE_ID = "201", ADMIN_ROLE_ID = "1570896411468243171"/);
   assert.doesNotMatch(out, /✗/);
 
@@ -443,7 +447,7 @@ test('429 is retried; a failed step reports, keeps the journal and a re-run fini
   assert.match(failed.out, /✗\s+Beitrag tickets in 🎫・tickets\n\s+POST \/channels\/\d+\/messages -> 400/);
   assert.match(failed.out, /1 Schritt\(e\) fehlgeschlagen/);
   assert.equal(s.calls.filter((c) => c === `POST /guilds/${GUILD}/channels`).length, STRUCTURE.length + STRUCTURE_CHANNELS.length + 1, 'one 429, then each channel once');
-  assert.equal(byName(s, 'NEXUS').length, 1);
+  assert.equal(byName(s, '✦ START').length, 1);
   const journal = JSON.parse(readFileSync(join(dir, 'applied.json'), 'utf8'));
   assert.equal(Object.keys(journal.channels).length, STRUCTURE.length + STRUCTURE_CHANNELS.length);
   assert.ok(journal.embeds.faq.messageIds.length >= 1);
@@ -581,7 +585,7 @@ test('an old voice "Lounge" becomes 🔊・lounge in COMMUNITY without a topic; 
   await run('--redesign', '--apply');
   const lounge = s.channels.find((c) => c.id === '950');
   assert.equal(lounge.name, '🔊・lounge');
-  assert.equal(lounge.parent_id, byName(s, 'COMMUNITY')[0].id);
+  assert.equal(lounge.parent_id, byName(s, '✦ COMMUNITY')[0].id);
   assert.equal(lounge.topic, undefined, 'no topic sent to a voice channel');
   const pos = ['Admin', 'Team', 'Kunde', 'Tester', 'Benachrichtigungen'].map((n) => role(s, n)?.position);
   assert.ok(pos.every((p, i) => i === 0 || p < pos[i - 1]), `strictly descending: ${pos}`);

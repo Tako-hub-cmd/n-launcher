@@ -172,7 +172,9 @@ const ALIASES = {
 };
 const ENV_IDS = { faq: 'FAQ_CHANNEL_ID', regeln: 'RULES_CHANNEL_ID', fehlercodes: 'ERROR_CHANNEL_ID', tickets: 'TICKET_CHANNEL_ID', download: 'DOWNLOAD_CHANNEL_ID' };
 
-export const STRUCTURE_CHANNELS = STRUCTURE.flatMap((cat, ci) => cat.channels.map((ch, i) => ({ ...ch, category: cat.name, catIndex: ci, position: i })));
+// A category's stable key (journal, matching); its `name` is only what Discord shows and may change.
+export const catKey = (cat) => cat.key ?? cat.name;
+export const STRUCTURE_CHANNELS = STRUCTURE.flatMap((cat, ci) => cat.channels.map((ch, i) => ({ ...ch, category: catKey(cat), categoryName: cat.name, catIndex: ci, position: i })));
 
 // Old ticket channels often carry the word in a longer name ("support-tickets"), as the
 // setup before the redesign matched them.
@@ -211,10 +213,11 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   const free = (c) => c && !used.has(c.id);
 
   for (const cat of STRUCTURE) {
-    const j = byId.get(journal.channels?.[`cat:${cat.name}`]?.id);
+    const j = byId.get(journal.channels?.[`cat:${catKey(cat)}`]?.id);
+    const names = new Set([plainName(cat.name), plainName(catKey(cat))]);
     const hit = free(j) && j.type === 4 ? j
-      : channels.find((c) => c.type === 4 && free(c) && plainName(c.name) === plainName(cat.name));
-    cats[cat.name] = hit ? take(hit) : null;
+      : channels.find((c) => c.type === 4 && free(c) && names.has(plainName(c.name)));
+    cats[catKey(cat)] = hit ? take(hit) : null;
   }
 
   const pending = [];
