@@ -1,116 +1,138 @@
-import { shell } from 'electron';
+// Discord login through the Worker (PKCE lives there; the client secret never reaches this app).
+//
+//   1. listen on 127.0.0.1 on the first free CALLBACK_PORTS entry
+//   2. GET  /auth/discord/start?redirect_uri=…   → authUrl, state
+//   3. open authUrl in the user's browser; Discord redirects back to the loopback server
+//   4. POST /auth/discord/callback {code, state, hwid} → session token
+//
+// Discord only accepts redirect URIs registered for the app, port included, so the ports are
+// fixed. Every entry must be listed in the Developer Portal under OAuth2 → Redirects.
+// No Electron import: main.ts injects shell.openExternal and the API client.
 import http from 'node:http';
-import crypto from 'node:crypto';
+import type { AddressInfo, Socket } from 'node:net';
 import type { Result } from '../types';
+import type { ApiClient } from './api';
+import { toServiceError } from './api';
 
-const CLIENT_ID = process.env.NEXUS_CLIENT_ID ?? '';
-const PORT_MIN = 49152;
-const PORT_MAX = 65535;
-const TIMEOUT_MS = 120_000;
+export const CALLBACK_PORTS: readonly number[] = [38741, 38742, 38743];
+export const LOGIN_TIMEOUT_MS = 120_000;
 
-function base64url(buf: Buffer): string {
-  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
-}
-
-function sha256(s: string): string {
-  return base64url(crypto.createHash('sha256').update(s).digest() as Buffer);
-}
-
-function randomPort(): number {
-  return Math.floor(Math.random() * (PORT_MAX - PORT_MIN + 1)) + PORT_MIN;
-}
-
-export interface AuthResult {
-  accessToken: string;
-  refreshToken: string;
+export interface LoginSession {
+  token: string;
   user: string;
+  member: boolean;
+  inviteUrl: string;
 }
 
-export function startPkceFlow(
-  onStatus: (text: string) => void,
-): Promise<Result<AuthResult>> {
-  const verifier = base64url(crypto.randomBytes(32));
-  const challenge = sha256(verifier);
-  const state = base64url(crypto.randomBytes(16));
-  const port = randomPort();
-  const redirectUri = `http://127.0.0.1:${port}/callback`;
+export interface AuthDeps {
+  api: ApiClient;
+  openExternal(url: string): Promise<void>;
+  hwid(): Promise<string | null>;
+  ports?: readonly number[];
+  timeoutMs?: number;
+}
 
-  const url = new URL('https://discord.com/api/oauth2/authorize');
-  url.searchParams.set('client_id', CLIENT_ID);
-  url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', 'identify guilds');
-  url.searchParams.set('code_challenge', challenge);
-  url.searchParams.set('code_challenge_method', 'S256');
-  url.searchParams.set('state', state);
+interface StartResponse { authUrl: string; state: string }
+interface CallbackResponse {
+  sessionToken: string;
+  user: { id: string; username: string };
+  member: boolean;
+  inviteUrl: string;
+}
 
-  return new Promise<Result<AuthResult>>(resolve => {
-    let done = false;
-    // Track open sockets so we can forcefully destroy them on timeout.
-    const sockets = new Set<import('node:net').Socket>();
+const fail = (code: string, message?: string): Result<never> =>
+  ({ ok: false, error: message ? { code, message } : toServiceError(code) });
 
-    const finish = (result: Result<AuthResult>): void => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      server.close();
-      // Destroy any lingering keep-alive connections so the process does not hang.
-      for (const s of sockets) s.destroy();
-      sockets.clear();
-      resolve(result);
+const PAGE = (text: string): string =>
+  `<!doctype html><meta charset="utf-8"><title>N Launcher</title>` +
+  `<body style="font:16px system-ui;background:#0b0d12;color:#e6e8ee;display:grid;place-items:center;height:100vh;margin:0">` +
+  `<p>${text}</p>`;
+
+/** The browser may only be sent to Discord's own authorize page, carrying our redirect and state. */
+export function isExpectedAuthUrl(raw: string, redirectUri: string, state: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:'
+      && u.hostname === 'discord.com'
+      && u.port === ''
+      && /^\/(api\/v\d+\/)?oauth2\/authorize$/.test(u.pathname)
+      && u.searchParams.get('redirect_uri') === redirectUri
+      && u.searchParams.get('state') === state;
+  } catch {
+    return false;
+  }
+}
+
+function listenOnFirstFree(server: http.Server, ports: readonly number[]): Promise<number | null> {
+  return new Promise(resolve => {
+    const tryAt = (i: number): void => {
+      if (i >= ports.length) { resolve(null); return; }
+      const onError = (): void => tryAt(i + 1);
+      server.once('error', onError);
+      server.listen(ports[i], '127.0.0.1', () => {
+        server.off('error', onError);
+        resolve((server.address() as AddressInfo).port);
+      });
     };
-
-    const server = http.createServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<html><body><p>Du kannst dieses Fenster schließen.</p></body></html>');
-
-      if (!req.url?.startsWith('/callback')) return;
-      const cb = new URL(req.url, `http://127.0.0.1:${port}`);
-      const retState = cb.searchParams.get('state');
-      const code = cb.searchParams.get('code');
-      const error = cb.searchParams.get('error');
-
-      if (error) { finish({ ok: false, error: { code: 'E_AUTH_CODE', message: `Discord: ${error}` } }); return; }
-      if (retState !== state) { finish({ ok: false, error: { code: 'E_AUTH_STATE', message: 'CSRF-Schutz ausgelöst. Bitte erneut anmelden.' } }); return; }
-      if (!code) { finish({ ok: false, error: { code: 'E_AUTH_CODE', message: 'Kein Autorisierungscode erhalten.' } }); return; }
-
-      onStatus('Token wird ausgetauscht…');
-      void (async () => {
-        try {
-          const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ client_id: CLIENT_ID, grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier }),
-          });
-          if (!tokenRes.ok) { finish({ ok: false, error: { code: 'E_AUTH_CODE', message: 'Token-Austausch fehlgeschlagen.' } }); return; }
-          const tokens = await tokenRes.json() as { access_token: string; refresh_token: string };
-
-          onStatus('Nutzerdaten werden geladen…');
-          const userRes = await fetch('https://discord.com/api/v10/users/@me', {
-            headers: { Authorization: `Bearer ${tokens.access_token}` },
-          });
-          const u = await userRes.json() as { username: string; discriminator: string };
-          const user = u.discriminator === '0' ? u.username : `${u.username}#${u.discriminator}`;
-          finish({ ok: true, value: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, user } });
-        } catch {
-          finish({ ok: false, error: { code: 'E_AUTH_CODE', message: 'Netzwerkfehler beim Token-Austausch.' } });
-        }
-      })();
-    });
-
-    server.on('connection', s => {
-      sockets.add(s);
-      s.once('close', () => sockets.delete(s));
-    });
-
-    server.listen(port, '127.0.0.1', () => {
-      onStatus('Browser wird geöffnet…');
-      void shell.openExternal(url.toString());
-      onStatus('Warte auf Discord-Anmeldung…');
-    });
-
-    const timer = setTimeout(() => {
-      finish({ ok: false, error: { code: 'E_AUTH_TIMEOUT', message: 'Anmeldung abgelaufen (120 s). Bitte erneut versuchen.' } });
-    }, TIMEOUT_MS);
+    tryAt(0);
   });
+}
+
+export async function login(deps: AuthDeps, onStatus: (text: string) => void): Promise<Result<LoginSession>> {
+  const ports = deps.ports ?? CALLBACK_PORTS;
+  const sockets = new Set<Socket>();
+  let onCallback: (url: URL) => void = () => {};
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method !== 'GET' || url.pathname !== '/callback') {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(PAGE('Anmeldung empfangen. Du kannst dieses Fenster schließen und zum Launcher zurückkehren.'));
+    onCallback(url);
+  });
+  server.on('connection', s => { sockets.add(s); s.once('close', () => sockets.delete(s)); });
+
+  try {
+    const port = await listenOnFirstFree(server, ports);
+    if (port === null) {
+      return fail('E_AUTH_CODE', `Anmelde-Port belegt (${ports.join(', ')}). Schließe andere Launcher-Fenster.`);
+    }
+    const redirectUri = `http://127.0.0.1:${port}/callback`;
+
+    onStatus('Anmeldung wird vorbereitet…');
+    const start = await deps.api.get<StartResponse>(`/auth/discord/start?redirect_uri=${encodeURIComponent(redirectUri)}`);
+    if (!start.ok) return start;
+    const { authUrl, state } = start.value;
+    if (!isExpectedAuthUrl(authUrl, redirectUri, state)) return fail('E_AUTH_CODE');
+
+    const callback = new Promise<URL | null>(resolve => {
+      const timer = setTimeout(() => resolve(null), deps.timeoutMs ?? LOGIN_TIMEOUT_MS);
+      onCallback = url => { clearTimeout(timer); resolve(url); };
+    });
+
+    onStatus('Browser wird geöffnet…');
+    await deps.openExternal(authUrl);
+    onStatus('Warte auf deine Bestätigung in Discord…');
+
+    const cb = await callback;
+    if (!cb) return fail('E_AUTH_TIMEOUT');
+    if (cb.searchParams.get('state') !== state) return fail('E_AUTH_STATE');
+    if (cb.searchParams.get('error') === 'access_denied') return fail('E_AUTH_CODE', 'Anmeldung in Discord abgebrochen.');
+    const code = cb.searchParams.get('code');
+    if (!code) return fail('E_AUTH_CODE');
+
+    onStatus('Anmeldung wird abgeschlossen…');
+    const r = await deps.api.post<CallbackResponse>('/auth/discord/callback', {
+      body: { code, state, hwid: await deps.hwid() },
+    });
+    if (!r.ok) return r;
+    const { sessionToken, user, member, inviteUrl } = r.value;
+    return { ok: true, value: { token: sessionToken, user: user.username, member, inviteUrl } };
+  } finally {
+    server.close();
+    for (const s of sockets) s.destroy();
+  }
 }

@@ -103,15 +103,15 @@
       "result_error": ["E_INTEGRITY", "E_TIMEOUT"]
     },
     "login": {
-      "description": "PKCE S256 OAuth with Discord. Loopback server on random port 49152–65535, 120s timeout.",
+      "description": "Discord OAuth through the Worker (PKCE S256 and the client secret live there). Loopback server on the first free fixed port 38741–38743, each registered as a redirect in the Discord Developer Portal; 120s timeout. The session token stays in memory only.",
       "onStatus_text": "string",
-      "result_ok": { "user": "string — Discord username#discriminator" },
-      "result_error": ["E_AUTH_CODE", "E_AUTH_STATE", "E_AUTH_TIMEOUT"]
+      "result_ok": { "user": "string — Discord display name" },
+      "result_error": ["E_AUTH_CODE", "E_AUTH_STATE", "E_AUTH_TIMEOUT", "E_RATE_LIMIT", "E_TIMEOUT"]
     },
     "checkGuild": {
-      "description": "Check whether the authenticated user is a member of the required Discord server.",
+      "description": "GET /session/validate with the session token and X-HWID. ok → member; E_GUILD_MISSING → not a member (inviteUrl from the login response).",
       "result_ok": { "isMember": "boolean", "inviteUrl": "string — https://discord.gg/* when not a member" },
-      "result_error": ["E_GUILD_MISSING", "E_RATE_LIMIT", "E_TIMEOUT"],
+      "result_error": ["E_TOKEN_EXPIRED", "E_HWID_MISMATCH", "E_RATE_LIMIT", "E_TIMEOUT"],
       "polling_note": "Called at startup and every 5s (max 60 polls = 5 min) until isMember is true or E_GUILD_TIMEOUT"
     },
     "redeem": {

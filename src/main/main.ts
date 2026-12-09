@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, session } from 'electron';
+import { app, BrowserWindow, Menu, net, session, shell } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Flow } from './flow';
@@ -7,6 +7,10 @@ import { log } from './logger';
 import { devSamples, getScenario, mockService, setScenario } from '../mock/scenario';
 import { cleanOrphanedBuilds, loadSettings } from './storage';
 import networkConfig from '../../loader/api/network.json';
+import { createApi } from './api';
+import { createWorkerService } from './service';
+import { computeHwid } from './hardware';
+import type { LauncherService } from '../types';
 
 // Only an unpackaged build is a dev build. No CLI flag can turn dev mode on in a shipped app.
 const isDev = !app.isPackaged;
@@ -124,6 +128,25 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+/**
+ * Login and guild check go to the Worker; the rest is still the mock (no Worker routes yet).
+ * NEXUS_SERVICE=mock keeps a dev build fully offline (smoke test); a shipped build ignores it.
+ */
+function createService(): LauncherService {
+  if (isDev && process.env['NEXUS_SERVICE'] === 'mock') return mockService;
+  const { apiHost, allowedPort } = networkConfig;
+  // net.fetch runs through the default session, so lockDownSession's host gate applies to it too.
+  const api = createApi(`https://${apiHost}${allowedPort ? `:${allowedPort}` : ''}`, (url, init) => net.fetch(url, init));
+  return createWorkerService(mockService, {
+    api,
+    openExternal: url => shell.openExternal(url),
+    hwid: async () => {
+      const h = await computeHwid();
+      return h.ok ? h.value.hash : null;
+    },
+  });
+}
+
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   lockDownSession(networkConfig.apiHost, networkConfig.allowedPort);
@@ -131,7 +154,7 @@ app.whenReady().then(() => {
   cleanOrphanedBuilds(loadSettings().lastBuild ?? null);
 
   const win = createWindow();
-  const flow = new Flow(mockService, isDev, getScenario(), isDev ? devSamples : null);
+  const flow = new Flow(createService(), isDev, getScenario(), isDev ? devSamples : null);
   const dispose = registerIpc(win, flow, indexUrl, isDev ? setScenario : null);
 
   win.webContents.once('did-finish-load', () => void flow.start());

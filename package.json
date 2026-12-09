@@ -11,6 +11,7 @@
     "build": "npm run generate && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "check:static": "node scripts/check-static.mjs",
+    "test": "node --test test/ discord/",
     "test:smoke": "node scripts/smoke.mjs",
     "verify": "npm run typecheck && npm run build && npm run check:static && npm run test:smoke",
     "pack": "npm run build && electron-builder --dir",

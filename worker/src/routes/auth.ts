@@ -102,10 +102,9 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
 
     const discordUser = await getUser(tokens.access_token);
 
-    const member = await getGuildMember(tokens.access_token, env.GUILD_ID);
-    if (!member) {
-      return apiError('E_GUILD_MISSING', 'You are not a member of the required Discord server');
-    }
+    // Non-members get a session too: the launcher polls /session/validate while they join.
+    // That session grants nothing — validate answers E_GUILD_MISSING until membership is real.
+    const member = (await getGuildMember(tokens.access_token, env.GUILD_ID)) !== null;
 
     const username = discordUser.global_name ?? discordUser.username;
     await upsertUser(env, discordUser.id, username, discordUser.avatar);
@@ -120,7 +119,7 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
       clientIp(request),
     );
 
-    await appendAudit(env, discordUser.id, 'login', request);
+    await appendAudit(env, discordUser.id, 'login', request, { member });
 
     const expiresAt = Math.floor(Date.now() / 1000) + SESSION_TTL_S;
     return Response.json({
@@ -128,6 +127,8 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
       sessionToken,
       expiresAt,
       user: { id: discordUser.id, username },
+      member,
+      inviteUrl: `https://discord.gg/${env.DISCORD_INVITE}`,
     });
   } catch (err) {
     if (err instanceof ApiException) return apiError(err.code, err.message);

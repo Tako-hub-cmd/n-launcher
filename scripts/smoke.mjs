@@ -12,7 +12,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'OK  ' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
 }
 
-const app = await electron.launch({ args: ['.'] });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, NEXUS_SERVICE: 'mock' } });
 const mainLog = [];
 app.process().stdout?.on('data', d => mainLog.push(String(d)));
 app.process().stderr?.on('data', d => mainLog.push(String(d)));
