@@ -54,9 +54,16 @@ class Statement {
   async all() {
     return { results: this.db.prepare(this.sql).all(...this.args).map(r => ({ ...r })), success: true };
   }
-  async run() {
-    const r = this.db.prepare(this.sql).run(...this.args);
-    return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+  async run() { return this.execSync(); }
+  /** Synchronous core, D1-shaped result: `results` holds rows for row-returning statements, else []. */
+  execSync() {
+    const st = this.db.prepare(this.sql);
+    if (st.columns().length > 0) {
+      const results = st.all(...this.args).map(r => ({ ...r }));
+      return { success: true, results, meta: { changes: 0, last_row_id: 0 } };
+    }
+    const r = st.run(...this.args);
+    return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
   }
 }
 
@@ -67,10 +74,11 @@ function createD1() {
     prepare: sql => new Statement(db, sql),
     exec: async sql => { db.exec(sql); return { count: 1 }; },
     async batch(stmts) {
+      // No await between BEGIN and COMMIT: overlapping batches serialize like real D1.
       const out = [];
       db.exec('BEGIN');
       try {
-        for (const s of stmts) out.push(await s.run());
+        for (const s of stmts) out.push(s.execSync());
         db.exec('COMMIT');
       } catch (e) {
         db.exec('ROLLBACK');
@@ -154,7 +162,7 @@ export function stubDiscord(handler) {
   globalThis.fetch = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!url.startsWith(DISCORD_PREFIX + '/')) throw new Error(`unexpected fetch: ${url}`);
-    const method = (init.method ?? (typeof input === 'object' && input.method) ?? 'GET').toUpperCase();
+    const method = (init.method ?? (typeof input === 'object' ? input.method : undefined) ?? 'GET').toUpperCase();
     const path = url.slice(DISCORD_PREFIX.length);
     let body = null;
     if (typeof init.body === 'string' && init.body) {
