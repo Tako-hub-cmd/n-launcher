@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fakeDiscord, harness, GUILD } from './fake-discord.mjs';
 import { STRUCTURE_CHANNELS, STRUCTURE, overwritesFor, plainName, matchStructure, planOld, findByFooter, P, mergeOverwrites, wranglerValues } from './redesign.mjs';
 import { KUNDE_AUTO } from '../design/structure.mjs';
-import { parseArgs } from './lib.mjs';
+import { parseArgs, RELEASE_CHANNEL_ID } from './lib.mjs';
 import { statePaths } from './setup.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'nexus-redesign-'));
@@ -607,7 +607,8 @@ test('adopted channels keep foreign overwrites, merged; the plan names them', as
   const { s } = fake;
   const faq = s.channels.find((c) => c.id === '403');
   faq.permission_overwrites = [
-    { id: GUILD, type: 0, allow: '0', deny: String(P.VIEW_CHANNEL) },
+    // Visible but read-only for @everyone: a hidden channel is never adopted into a public one.
+    { id: GUILD, type: 0, allow: '0', deny: String(P.SEND_MESSAGES) },
     { id: '203', type: 0, allow: String(P.SEND_MESSAGES), deny: '0' },
     { id: '777', type: 1, allow: String(P.VIEW_CHANNEL), deny: '0' },
   ];
@@ -629,8 +630,21 @@ test('the /ticket/ pattern never adopts a channel hidden from @everyone; exact n
   // Unit: hidden at channel or category level blocks only the pattern pass.
   const g = { id: 'G' };
   const hide = [{ id: 'G', type: 0, allow: '0', deny: String(P.VIEW_CHANNEL) }];
-  assert.equal(matchStructure([{ id: '1', name: 'tickets', type: 0, permission_overwrites: hide }], { guild: g }).byKey.tickets.id, '1', 'exact name');
-  assert.equal(matchStructure([{ id: '1', name: 'ticket-logs', type: 0, permission_overwrites: hide }], { guild: g, env: { TICKET_CHANNEL_ID: '1' } }).byKey.tickets.id, '1', 'TICKET_CHANNEL_ID');
+  assert.equal(matchStructure([{ id: '1', name: 'tickets', type: 0 }], { guild: g }).byKey.tickets.id, '1', 'exact name');
+  assert.equal(matchStructure([{ id: '1', name: 'ticket-logs', type: 0 }], { guild: g, env: { TICKET_CHANNEL_ID: '1' } }).byKey.tickets.id, '1', 'TICKET_CHANNEL_ID');
+  // A hidden channel never becomes a public one, whatever matched it: name, ID or the old release ID.
+  const hiddenName = matchStructure([{ id: '1', name: 'tickets', type: 0, permission_overwrites: hide }], { guild: g });
+  assert.equal(hiddenName.byKey.tickets, null, 'hidden exact name is not adopted');
+  assert.ok(hiddenName.hold.has('1'), 'and is never deleted');
+  const byEnv = matchStructure([{ id: '1', name: 'ticket-logs', type: 0, permission_overwrites: hide }], { guild: g, env: { TICKET_CHANNEL_ID: '1' } });
+  assert.equal(byEnv.byKey.tickets, null, 'hidden TICKET_CHANNEL_ID is not adopted');
+  assert.match(byEnv.notes.join('\n'), /ticket-logs \(TICKET_CHANNEL_ID\) ist für @everyone unsichtbar/);
+  const staff = matchStructure([{ id: RELEASE_CHANNEL_ID, name: '🔒・staff', type: 0, permission_overwrites: hide }], { guild: g });
+  assert.equal(staff.byKey.changelog, null, 'a private #staff never becomes the public #changelog');
+  assert.match(staff.notes.join('\n'), /staff \(alter Release-Kanal\) ist für @everyone unsichtbar/);
+  assert.equal(matchStructure([{ id: RELEASE_CHANNEL_ID, name: 'releases', type: 5 }], { guild: g, news: true, community: true }).byKey.changelog.id, RELEASE_CHANNEL_ID, 'a visible release channel still is');
+  const team = matchStructure([{ id: '7', name: 'team', type: 0, permission_overwrites: hide }], { guild: g });
+  assert.equal(team.byKey.team.id, '7', 'hidden into hidden is fine');
   const m = matchStructure([{ id: '1', name: 'ticket-logs', type: 0, permission_overwrites: hide }, { id: '2', name: 'support-tickets', type: 0 }], { guild: g });
   assert.equal(m.byKey.tickets.id, '2', 'the visible candidate is taken');
   assert.ok(m.hold.has('1'));

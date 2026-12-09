@@ -212,16 +212,28 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
   for (const ch of STRUCTURE_CHANNELS) {
     const want = targetType(ch, { community, news });
     const hidden = ch.access.everyone === null;
-    const ok = (c) => free(c) && c.type !== 4 && compatible(c.type, want) && !(hidden && special.has(c.id));    const j = byId.get(journal.channels?.[ch.key]?.id);
-    if (ok(j)) { byKey[ch.key] = take(j); continue; }
+    const fits = (c) => free(c) && c.type !== 4 && compatible(c.type, want) && !(hidden && special.has(c.id));
+    // A channel @everyone cannot see never becomes a channel @everyone can see: its whole
+    // history would turn public (an old #staff adopted as #changelog). Only the journal,
+    // which names channels this tool created itself, skips this check.
+    const exposes = (c) => !hidden && !!c && hiddenFromEveryone(c);
+    const ok = (c) => fits(c) && !exposes(c);
+    const refuse = (c, how) => notes.push(`#${c.name} (${how}) ist für @everyone unsichtbar und wird nicht als ${ch.name} übernommen, sein Verlauf würde öffentlich; ${ch.name} wird neu angelegt`);
+    const j = byId.get(journal.channels?.[ch.key]?.id);
+    if (fits(j)) { byKey[ch.key] = take(j); continue; }
     const envId = ENV_IDS[ch.key] && env[ENV_IDS[ch.key]];
     if (envId) {
       const c = byId.get(envId);
       if (ok(c)) { byKey[ch.key] = take(c); continue; }
-      notes.push(`${ENV_IDS[ch.key]}=${envId} ${c ? `(#${c.name}, ${TYPE_LABEL[c.type] ?? c.type}) passt nicht zu ${ch.name}` : 'gibt es nicht'}; gesucht wird per Name`);
+      if (fits(c) && exposes(c)) refuse(c, ENV_IDS[ch.key]);
+      else notes.push(`${ENV_IDS[ch.key]}=${envId} ${c ? `(#${c.name}, ${TYPE_LABEL[c.type] ?? c.type}) passt nicht zu ${ch.name}` : 'gibt es nicht'}; gesucht wird per Name`);
     }
-    if (ch.key === 'changelog' && ok(byId.get(RELEASE_CHANNEL_ID))) { byKey[ch.key] = take(byId.get(RELEASE_CHANNEL_ID)); continue; }
-    pending.push({ ch, want, ok });
+    if (ch.key === 'changelog') {
+      const rel = byId.get(RELEASE_CHANNEL_ID);
+      if (ok(rel)) { byKey[ch.key] = take(rel); continue; }
+      if (fits(rel) && exposes(rel)) refuse(rel, 'alter Release-Kanal');
+    }
+    pending.push({ ch, want, ok: fits });
   }
   // The proposal's own name first, aliases only when no channel has it, a name pattern last.
   const candidates = {
@@ -233,7 +245,7 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
     for (const { ch, ok } of pending) {
       if (byKey[ch.key] !== undefined) continue;
       let hits = channels.filter((c) => ok(c) && candidates[pass](ch, c));
-      if (pass === 'pattern') {
+      if (ch.access.everyone !== null) {
         for (const h of hits.filter(hiddenFromEveryone)) {
           hold.set(h.id, `für @everyone unsichtbar, nicht als ${ch.name} übernommen (sein Verlauf würde öffentlich); bleibt`);
           notes.push(`#${h.name} passt zu ${ch.name}, ist aber für @everyone unsichtbar: wird nicht übernommen und bleibt; ${ch.name} wird neu angelegt`);
