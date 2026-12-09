@@ -116,6 +116,27 @@ export async function appendAudit(
 ): Promise<void> {
   const ip = request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for');
   const ua = request.headers.get('user-agent');
+  await insertAudit(env, discordId, action, ip, ua, meta);
+}
+
+// Audit entry without a request (bot commands, licence core): no IP or user agent.
+export async function appendAuditRaw(
+  env: Env,
+  discordId: string | null,
+  action: string,
+  meta?: Record<string, unknown>,
+): Promise<void> {
+  await insertAudit(env, discordId, action, null, null, meta);
+}
+
+async function insertAudit(
+  env: Env,
+  discordId: string | null,
+  action: string,
+  ip: string | null,
+  ua: string | null,
+  meta?: Record<string, unknown>,
+): Promise<void> {
   await env.DB.prepare(`
     INSERT INTO audit_log (discord_id, action, ip, user_agent, meta, created_at)
     VALUES (?, ?, ?, ?, ?, unixepoch())
