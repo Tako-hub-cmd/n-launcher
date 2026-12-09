@@ -304,3 +304,38 @@ Außerdem nennt jeder Lauf vorab in einer Zeile, welche Schritte schreiben, zum 
 - Weil das Löschen zuletzt läuft, stehen alte und neue Kanäle während eines Laufs kurz nebeneinander.
 - Archivierte Threads in Textkanälen werden nicht gezählt und gehen beim Löschen mit verloren. Die Sicherung nennt das.
 - Der Dry-Run-Befehl, den der Betreiber zuerst ausführt, bleibt `node discord/setup/setup.mjs --redesign --delete-old`.
+
+## Nachbesserung nach dem zweiten Review
+
+Stand: 2026-12-09. Commit `0ef3b59`. `node --test discord/` ergibt 113 von 113, davon 23 in
+`setup.redesign.test.mjs`, 3 davon neu. Weiterhin ist nichts gegen Discord gelaufen.
+
+1. **Das Namensmuster legt keinen privaten Kanal offen.**
+   - Die Suche nach „ticket" übernimmt nur Kanäle, die @everyone schon sieht. Weder der Kanal noch seine Kategorie darf
+     für @everyone „Kanal ansehen" verbieten.
+   - Ein unsichtbarer Treffer wie `ticket-logs` wird nicht angefasst und nie gelöscht. #tickets wird neu angelegt, und
+     ein Hinweis nennt den Kanal.
+   - Genauer Name und `TICKET_CHANNEL_ID` übernehmen wie bisher.
+   - Gibt es neben dem unsichtbaren einen sichtbaren Treffer, wird der sichtbare übernommen.
+
+   (Test: „the /ticket/ pattern never adopts a channel hidden from @everyone …")
+2. **Archivierte Threads schützen wie aktive.** Für jeden Kanal, der gelöscht werden könnte, liest das Skript:
+   - die aktiven Threads;
+   - die archivierten öffentlichen;
+   - bei Textkanälen die archivierten privaten, also geschlossene Ticket-Threads. Dafür braucht der Bot „Threads
+     verwalten".
+
+   Ein Kanal mit irgendeinem Thread wird nur mit `--force-delete` gelöscht. Sind die Threads nicht lesbar, ist der
+   Kanal geschützt, auch mit `--force-delete`, und der Grund steht im Plan. Das gilt für eine fehlende Berechtigung
+   ebenso wie für einen Fehler der API. Der Plan zeigt die Zahlen, etwa „Threads: 2 archiviert öffentlich, 1 archiviert
+   privat"; bei Foren steht „N Beiträge (A aktiv)".
+   (Test: „archived threads (public, private, forum) block deletion …")
+3. **Onboarding und AutoMod scheitern geschlossen.**
+   - Ist eines davon nicht lesbar, verweigert der Löschschritt mit „Löschen verweigert, nichts gelöscht". Der Plan
+     nennt die fehlgeschlagene Abfrage und die Abhilfe: dem Bot „Server verwalten" geben.
+   - Kanäle aus dem Onboarding werden nie in einen für @everyone unsichtbaren Kanal (#team, #log) übernommen.
+
+   (Test: „unreadable onboarding or AutoMod refuses deletion …")
+
+Offen bleibt: Bei mehr als 100 archivierten Threads zählt der Plan nur die erste Seite („mindestens"). Für den Schutz
+reicht das, weil schon ein einziger Thread den Kanal schützt.
