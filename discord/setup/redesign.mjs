@@ -7,7 +7,7 @@ import { ADMIN_ROLE_ID, RELEASE_CHANNEL_ID } from './lib.mjs';
 
 export { STRUCTURE, ROLES };
 
-export const CH_TYPE = { text: 0, category: 4, announcement: 5, forum: 15 };
+export const CH_TYPE = { text: 0, voice: 2, category: 4, announcement: 5, forum: 15 };
 export const TYPE_LABEL = { 0: 'Text', 2: 'Sprachkanal', 4: 'Kategorie', 5: 'Ankündigung', 13: 'Bühne', 15: 'Forum', 16: 'Medienkanal' };
 
 // Channel permission bits (Discord API).

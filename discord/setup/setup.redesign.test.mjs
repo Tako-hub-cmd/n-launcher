@@ -32,7 +32,7 @@ function oldServer(extra = {}) {
       { id: '407', name: 'offtopic', type: 0, position: 6, topic: 'Alles andere',
         permission_overwrites: [{ id: GUILD, type: 0, allow: '0', deny: '2048' }] },
       { id: '408', name: 'VOICE', type: 4, position: 1 },
-      { id: '409', name: 'Lounge', type: 2, position: 0, parent_id: '408', bitrate: 64000, user_limit: 0 },
+      { id: '409', name: 'Musik', type: 2, position: 0, parent_id: '408', bitrate: 64000, user_limit: 0 },
       { id: '410', name: 'memes', type: 0, position: 7 },
     ],
     ...extra,
@@ -203,12 +203,12 @@ test('dry run never writes and lists what would be deleted', async () => {
   assert.deepEqual(writes(fake.s.calls), [], 'plan must only read');
   assert.ok(!existsSync(join(dir, 'applied.json')), 'no journal written');
   assert.ok(plan.includes(`Journal und Sicherungen: ${dir}\n`), 'the plan names the state directory');
-  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 36, Sticker 5, Kanäle 18, Bilder 3, Beiträge 6\n/);
+  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 36, Sticker 5, Kanäle 19, Bilder 3, Beiträge 6\n/);
   assert.match(plan, /WIRD GELÖSCHT — 4 alte Kanäle und Kategorien.*nur mit --apply --delete-old/);
   assert.ok(plan.indexOf('WIRD GELÖSCHT') > plan.indexOf('Beiträge (angeheftet)'), 'deletion is the last section');
   assert.match(plan, /Nachrichten und Threads lassen sich NICHT sichern/);
   assert.match(plan, /–\s+#offtopic \(Text, 3 Nachrichten\)\s+\(bleibt: ohne --delete-old wird nichts gelöscht\)/);
-  assert.match(plan, /–\s+#Lounge \(Sprachkanal, 0 Nachrichten, in VOICE\)/);
+  assert.match(plan, /–\s+#Musik \(Sprachkanal, 0 Nachrichten, in VOICE\)/);
   assert.match(plan, /–\s+Kategorie VOICE/);
   assert.match(plan, /bleibt: #begruessung .*Systemnachrichten-Kanal, von Discord benötigt/);
   assert.match(plan, /bleibt: Kategorie INFO .*enthält #begruessung/);
@@ -571,6 +571,22 @@ test('Discord channels stay visible and undeleted: system, community updates, AF
   assert.match(out, /bleibt: #afk .*\(AFK-Kanal, von Discord benötigt\)/);
   assert.match(out, /bleibt: #start-hier-alt .*\(Standardkanal im Onboarding\)/);
   assert.match(out, /bleibt: #automod-meldungen .*\(AutoMod-Meldekanal der Regel „Links"\)/);
+});
+
+test('an old voice "Lounge" becomes 🔊・lounge in COMMUNITY without a topic; new roles get distinct positions', async () => {
+  const fake = oldServer();
+  const { s } = fake;
+  s.channels.push({ id: '950', name: '🎧・Lounge', type: 2, position: 5, bitrate: 64000 });
+  const run = await harness(fake, tmp());
+  await run('--redesign', '--apply');
+  const lounge = s.channels.find((c) => c.id === '950');
+  assert.equal(lounge.name, '🔊・lounge');
+  assert.equal(lounge.parent_id, byName(s, 'COMMUNITY')[0].id);
+  assert.equal(lounge.topic, undefined, 'no topic sent to a voice channel');
+  const pos = ['Admin', 'Team', 'Kunde', 'Tester', 'Benachrichtigungen'].map((n) => role(s, n)?.position);
+  assert.ok(pos.every((p, i) => i === 0 || p < pos[i - 1]), `strictly descending: ${pos}`);
+  const again = await run('--redesign', '--apply');
+  assert.match(again, /Reihenfolge .*schon in dieser Reihenfolge/);
 });
 
 test('roles at or above the bot are never edited or reordered, even with Administrator', async () => {

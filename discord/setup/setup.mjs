@@ -736,9 +736,11 @@ async function buildRedesignSteps(c) {
   const highRoles = ROLES.map((d) => roles.find((r) => r.id === ids.roles[d.key])).filter((r) => r && above(r));
   step('roles', `Reihenfolge ${ROLES.map((r) => r.name).join(' > ')}`, async () => {
     const live = await api('GET', `/guilds/${guild.id}/roles`);
-    // Only roles below the bot's highest role move; the slots they already hold are reused.
+    // Only roles below the bot's highest role move: into a block of distinct positions starting at
+    // the highest one they hold (new roles all start at 1, so reusing their slots moved nothing).
     const list = ROLES.map((d) => live.find((r) => r.id === ids.roles[d.key])).filter((r) => r && r.position < botTop);
-    const slots = list.map((r) => r.position).sort((a, b) => b - a);
+    const top = Math.min(botTop - 1, Math.max(list.length, ...list.map((r) => r.position)));
+    const slots = list.map((_, i) => Math.max(1, top - i));
     if (list.every((r, i) => r.position === slots[i])) return 'schon in dieser Reihenfolge';
     await api('PATCH', `/guilds/${guild.id}/roles`, list.map((r, i) => ({ id: r.id, position: slots[i] })));
     return undefined;
@@ -823,9 +825,10 @@ async function buildRedesignSteps(c) {
     const want = (topic, plan = false) => {
       const parent = ids.cats[ch.category] ?? (plan ? 'neu' : null);
       if (!parent) throw new Error(`Kategorie ${ch.category} fehlt; sie wird im selben Lauf vorher angelegt`);
-      return { name: ch.name, type, topic, parent_id: parent, position: ch.position, permission_overwrites: owFor(ch.access, ex, plan).overwrites };
+      // Voice channels have no topic.
+      return { name: ch.name, type, ...(type === 2 ? {} : { topic }), parent_id: parent, position: ch.position, permission_overwrites: owFor(ch.access, ex, plan).overwrites };
     };
-    const where = `${TYPE_LABEL[type]} in ${ch.category}${type !== { text: 0, announcement: 5, forum: 15 }[ch.type] ? ` (Server ohne ${ch.type === 'forum' ? 'Community-Funktion' : 'Ankündigungskanäle'})` : ''}`;
+    const where = `${TYPE_LABEL[type]} in ${ch.category}${type !== { text: 0, voice: 2, announcement: 5, forum: 15 }[ch.type] ? ` (Server ohne ${ch.type === 'forum' ? 'Community-Funktion' : 'Ankündigungskanäle'})` : ''}`;
     const run = () => upsert(ch.key, ex, want(topicFor(ch)), (id) => { ids.channels[ch.key] = id; });
     if (ex) {
       existingStep(ch.key, ex, ex.name === ch.name ? `Kanal ${ch.name}` : `Kanal #${ex.name} → ${ch.name} übernehmen`, run,

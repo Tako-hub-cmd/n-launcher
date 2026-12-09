@@ -87,6 +87,9 @@ export const CATEGORIES = [
       { key: 'vorschlaege', name: '📮・vorschläge', type: 'forum', post: null,
         topic: 'Ein Beitrag pro Idee. Das Team markiert, was eingeplant ist.',
         access: COMMUNITY_ACCESS },
+      // Voice channels have no topic; the old "🎧・Lounge" is adopted by name.
+      { key: 'lounge', name: '🔊・lounge', type: 'voice', post: null, topic: '',
+        access: COMMUNITY_ACCESS },
     ],
   },
   {
