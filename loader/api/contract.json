@@ -138,7 +138,8 @@
     "requestLicence": {
       "description": "POST /tickets with the session token. Opens a licence ticket thread in Discord, or returns the user's open one.",
       "result_ok": { "url": "string — https://discord.com/channels/<guild>/<thread>" },
-      "result_error": ["E_TOKEN_EXPIRED", "E_RATE_LIMIT", "E_AUTH_CODE", "E_TIMEOUT"]
+      "result_error": ["E_TOKEN_EXPIRED", "E_RATE_LIMIT", "E_INTERNAL", "E_AUTH_CODE", "E_TIMEOUT"],
+      "note": "A url that fails the discord.gg/discord.com allowlist is reported as E_INTERNAL and never opened"
     },
     "preflight": {
       "description": "Run all 6 hardware checks in sequence.",
@@ -183,6 +184,7 @@
     "E_CHECKSUM":        { "message": "Download-Prüfsumme ungültig.",                   "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                   "inline": false, "retryable": false },
     "E_INTEGRITY":       { "message": "Datei-Integrität verletzt.",                     "recommendation": "Installiere die Anwendung neu.",                                    "inline": false, "retryable": false },
     "E_TIMEOUT":         { "message": "Zeitüberschreitung.",                            "recommendation": "Prüfe deine Internetverbindung.",                                   "inline": false, "retryable": true  },
+    "E_INTERNAL":        { "message": "Interner Serverfehler.",                         "recommendation": "Bitte versuche es gleich noch einmal.",                             "inline": false, "retryable": true  },
     "E_FW_MISMATCH":     { "message": "Firmware-Version stimmt nicht überein.",         "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": false },
     "E_FW_FLASH":        { "message": "Firmware-Flash fehlgeschlagen.",                 "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": true  },
     "E_BUSY":            { "message": "Eine Prüfung läuft bereits.",                    "recommendation": "Bitte warten und dann erneut versuchen.",                          "inline": false, "retryable": true  },
@@ -190,7 +192,7 @@
     "E_NOT_IMPLEMENTED": { "message": "Funktion noch nicht implementiert.",              "recommendation": "Diese Funktion ist in der aktuellen Version noch nicht verfügbar.", "inline": false, "retryable": false }
   },
 
-  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_FW_FLASH", "E_BUSY"],
+  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_INTERNAL", "E_FW_FLASH", "E_BUSY"],
   "inline_license_errors": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
 
   "types": {

@@ -1,6 +1,7 @@
 import type { AppState, CheckId, LauncherService, LicenceStatus, PreflightCheck, ScenarioName, ScreenName, ServiceError } from '../types';
 import { daysLeft, emptyDownload, INLINE_LICENSE_ERRORS, LICENSE_PATTERN, pendingChecks, RETRYABLE_ERRORS } from '../types';
 import { lookupError } from './errors';
+import { isAllowedExternalUrl } from './external-url';
 import { computeHwid } from './hardware';
 
 type Listener = (state: AppState) => void;
@@ -238,6 +239,8 @@ export class Flow {
       r = { ok: false as const, error: E_TIMEOUT };
     }
     if (!this.alive(t)) return null;
+    // A URL outside the allowlist is never opened, so it must not be reported as opened.
+    if (r.ok && !isAllowedExternalUrl(r.value.url)) r = { ok: false as const, error: errorFor('E_INTERNAL') };
     if (!r.ok) {
       this.set({ busy: false, license: { text: '', error: `${r.error.code} · ${r.error.message}` } });
       return null;

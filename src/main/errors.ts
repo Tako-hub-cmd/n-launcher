@@ -23,6 +23,7 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_CHECKSUM:        { message: 'Download-Prüfsumme ungültig.',                   recommendation: 'Prüfe deine Internetverbindung und lade erneut.' },
   E_INTEGRITY:       { message: 'Datei-Integrität verletzt.',                     recommendation: 'Installiere die Anwendung neu.' },
   E_TIMEOUT:         { message: 'Zeitüberschreitung.',                            recommendation: 'Prüfe deine Internetverbindung.' },
+  E_INTERNAL:        { message: 'Interner Serverfehler.',                         recommendation: 'Bitte versuche es gleich noch einmal.' },
   E_NOT_IMPLEMENTED: { message: 'Funktion noch nicht implementiert.',              recommendation: 'Diese Funktion ist in der aktuellen Version noch nicht verfügbar.' },
   E_BUSY:            { message: 'Eine Prüfung läuft bereits.',                    recommendation: 'Bitte warten und dann erneut versuchen.' },
   E_FW_MISMATCH:     { message: 'Firmware-Version stimmt nicht überein.',         recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },

@@ -2,20 +2,10 @@ import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'ele
 import type { IpcChannel, IpcContract, ScenarioName, ScreenName } from '../types';
 import { SCENARIOS, SCREENS, STATE_CHANNEL } from '../types';
 
-const LICENSE_MAX_LENGTH = 14;
-
-const ALLOWED_EXTERNAL_HOSTS = new Set(['discord.gg', 'discord.com']);
-
-function isAllowedExternalUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:') return false;
-    return ALLOWED_EXTERNAL_HOSTS.has(u.hostname.toLowerCase().replace(/\.$/, ''));
-  } catch {
-    return false;
-  }
-}
+import { isAllowedExternalUrl } from './external-url';
 import type { Flow } from './flow';
+
+const LICENSE_MAX_LENGTH = 14;
 
 type Args<C extends IpcChannel> = IpcContract[C]['args'];
 type Ret<C extends IpcChannel> = IpcContract[C]['result'];
@@ -64,7 +54,7 @@ export function registerIpc(
     }
   });
   handle('app:redeem', licenseArg, key => { void flow.redeem(key); });
-  // The thread URL comes from the Worker: open it only if it passes the same allowlist as the invite.
+  // The flow already rejects URLs outside the allowlist; checked again here as the last gate before the browser.
   handle('app:request-licence', noArgs, async () => {
     const url = await flow.requestLicence();
     if (url && isAllowedExternalUrl(url)) void shell.openExternal(url);

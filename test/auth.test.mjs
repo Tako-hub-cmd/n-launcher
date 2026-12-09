@@ -367,6 +367,22 @@ test('flow: requestLicence runs once at a time and reports the outcome', async (
   assert.equal(s.screen, 'license');
 });
 
+test('flow: requestLicence never reports success for a non-Discord URL', async () => {
+  let url;
+  const flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, {
+    requestLicence: async () => ({ ok: true, value: { url } }),
+  }));
+  await until(flow, x => x.screen === 'license');
+  for (const bad of ['https://evil.example/x', 'http://discord.com/channels/1/2', 'https://discord.com.evil.example/', '']) {
+    url = bad;
+    assert.equal(await flow.requestLicence(), null, bad);
+    const s = flow.getState();
+    assert.equal(s.license.error, 'E_INTERNAL · Interner Serverfehler.', bad);
+    assert.notEqual(s.license.text, 'Ticket in Discord geöffnet.', bad);
+    assert.equal(s.busy, false, bad);
+  }
+});
+
 test('ipc: app:request-licence opens only allowed Discord URLs', async () => {
   const INDEX = 'file:///index.html';
   const webContents = { send() {} };
