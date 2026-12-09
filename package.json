@@ -6,8 +6,9 @@
   "private": true,
   "main": "dist/main/main.js",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json",
-    "build": "node scripts/build.mjs",
+    "generate": "node scripts/gen-retryable.mjs",
+    "typecheck": "npm run generate && tsc -p tsconfig.json && tsc -p tsconfig.renderer.json",
+    "build": "npm run generate && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "check:static": "node scripts/check-static.mjs",
     "test:smoke": "node scripts/smoke.mjs",

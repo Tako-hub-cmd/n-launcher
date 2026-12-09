@@ -35,7 +35,11 @@ export interface RunPreflightOptions {
   onCheck: (check: PreflightCheck) => void;
   /** Directory that holds the latest firmware binary and changelog. */
   buildDir: string;
-  /** Where to write `firmware-backup.txt` before the first write to the device. */
+  /**
+   * Where to write firmware backups before flashing.
+   * Must be a writable directory outside the ASAR — use FIRMWARE_BACKUP_DIR
+   * from storage.ts (%LOCALAPPDATA%\Nexus\).
+   */
   backupDir: string;
   /** Latest firmware version string expected by the server. */
   latestFirmwareVersion: string;
@@ -43,7 +47,16 @@ export interface RunPreflightOptions {
   firmwareBinaryName?: string;
   /** Called when an update is available; must return true to continue. */
   onFirmwareUpdate?: FirmwareConfirmFn;
+  /**
+   * Resume a failed preflight from this check instead of restarting at platform.
+   * Checks before this id are emitted as 'pass' (skipped) without calling the probe.
+   */
+  resumeFrom?: CheckId;
 }
+
+// ── Step order ────────────────────────────────────────────────────────────────
+
+const STEP_ORDER: CheckId[] = ['platform', 'dll', 'ftdi', 'leechcore', 'fpga', 'firmware'];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -76,12 +89,20 @@ function readChangelog(buildDir: string): string {
   }
 }
 
-function writeBackup(backupDir: string, version: string): void {
+/**
+ * Writes the version string to firmware-backup.txt AND copies the installed
+ * binary to firmware-backup.bin so rollback has an actual file to flash.
+ */
+function writeBackup(backupDir: string, currentVersion: string, buildDir: string): void {
   fs.mkdirSync(backupDir, { recursive: true });
-  fs.writeFileSync(path.join(backupDir, 'firmware-backup.txt'), version, 'utf8');
+  fs.writeFileSync(path.join(backupDir, 'firmware-backup.txt'), currentVersion, 'utf8');
+  const existingBin = path.join(buildDir, `firmware-${currentVersion}.bin`);
+  if (fs.existsSync(existingBin)) {
+    fs.copyFileSync(existingBin, path.join(backupDir, 'firmware-backup.bin'));
+  }
 }
 
-function readBackup(backupDir: string): string | null {
+function readBackupVersion(backupDir: string): string | null {
   try {
     return fs.readFileSync(path.join(backupDir, 'firmware-backup.txt'), 'utf8').trim() || null;
   } catch {
@@ -89,131 +110,176 @@ function readBackup(backupDir: string): string | null {
   }
 }
 
+// ── Double-call guard ─────────────────────────────────────────────────────────
+
+let preflightRunning = false;
+
 // ── Main entry ────────────────────────────────────────────────────────────────
 
 export async function runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
+  if (preflightRunning) {
+    return { ok: false, error: { code: 'E_BUSY', message: 'Preflight läuft bereits. Bitte warten.' } };
+  }
+  preflightRunning = true;
+  try {
+    return await _runPreflight(opts);
+  } finally {
+    preflightRunning = false;
+  }
+}
+
+async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
   const {
     probe, onCheck, buildDir, backupDir,
     latestFirmwareVersion,
     firmwareBinaryName = 'firmware.bin',
     onFirmwareUpdate,
+    resumeFrom,
   } = opts;
 
+  const startIdx = resumeFrom !== undefined
+    ? Math.max(0, STEP_ORDER.indexOf(resumeFrom))
+    : 0;
+
+  // step counter — incremented inside shouldRun(); skipped steps still increment.
+  let step = 0;
+  const shouldRun = (): boolean => step++ >= startIdx;
+
   // Step 1 — platform
-  onCheck(running('platform', LABELS.platform));
-  const plat = await probe.platform();
-  if (!plat.ok) {
-    onCheck(failing('platform', LABELS.platform, plat.error.message));
-    return plat;
+  if (shouldRun()) {
+    onCheck(running('platform', LABELS.platform));
+    const plat = await probe.platform();
+    if (!plat.ok) {
+      onCheck(failing('platform', LABELS.platform, plat.error.message));
+      return plat;
+    }
+    onCheck(passing('platform', LABELS.platform, 'Windows x64 — OK'));
+  } else {
+    onCheck(passing('platform', LABELS.platform, 'Windows x64 — übersprungen'));
   }
-  onCheck(passing('platform', LABELS.platform, 'Windows x64 — OK'));
 
   // Step 2 — DLLs
-  onCheck(running('dll', LABELS.dll));
-  const dlls = await probe.dlls();
-  if (!dlls.ok) {
-    onCheck(failing('dll', LABELS.dll, dlls.error.message));
-    return dlls;
+  if (shouldRun()) {
+    onCheck(running('dll', LABELS.dll));
+    const dlls = await probe.dlls();
+    if (!dlls.ok) {
+      onCheck(failing('dll', LABELS.dll, dlls.error.message));
+      return dlls;
+    }
+    onCheck(passing('dll', LABELS.dll, 'ftd3xx.dll, leechcore.dll, vmm.dll — geladen'));
+  } else {
+    onCheck(passing('dll', LABELS.dll, '— übersprungen'));
   }
-  onCheck(passing('dll', LABELS.dll, 'ftd3xx.dll, leechcore.dll, vmm.dll — geladen'));
 
   // Step 3 — enumerate (FTDI device)
-  onCheck(running('ftdi', LABELS.ftdi));
-  const enumResult = await probe.enumerate();
-  if (!enumResult.ok) {
-    onCheck(failing('ftdi', LABELS.ftdi, enumResult.error.message));
-    return enumResult;
+  if (shouldRun()) {
+    onCheck(running('ftdi', LABELS.ftdi));
+    const enumResult = await probe.enumerate();
+    if (!enumResult.ok) {
+      onCheck(failing('ftdi', LABELS.ftdi, enumResult.error.message));
+      return enumResult;
+    }
+    onCheck(passing('ftdi', LABELS.ftdi, `FTDI D3XX — Gerät gefunden (SN: ${enumResult.value.serial})`));
+  } else {
+    onCheck(passing('ftdi', LABELS.ftdi, '— übersprungen'));
   }
-  onCheck(passing('ftdi', LABELS.ftdi, `FTDI D3XX — Gerät gefunden (SN: ${enumResult.value.serial})`));
 
   // Step 4 — open (LeechCore)
-  onCheck(running('leechcore', LABELS.leechcore));
-  const openResult = await probe.open();
-  if (!openResult.ok) {
-    onCheck(failing('leechcore', LABELS.leechcore, openResult.error.message));
-    return openResult;
+  if (shouldRun()) {
+    onCheck(running('leechcore', LABELS.leechcore));
+    const openResult = await probe.open();
+    if (!openResult.ok) {
+      onCheck(failing('leechcore', LABELS.leechcore, openResult.error.message));
+      return openResult;
+    }
+    onCheck(passing('leechcore', LABELS.leechcore, 'LeechCore — Handle geöffnet'));
+  } else {
+    onCheck(passing('leechcore', LABELS.leechcore, '— übersprungen'));
   }
-  onCheck(passing('leechcore', LABELS.leechcore, 'LeechCore — Handle geöffnet'));
 
   // Step 5 — FPGA init
-  onCheck(running('fpga', LABELS.fpga));
-  const fpga = await probe.fpgaInit();
-  if (!fpga.ok) {
-    onCheck(failing('fpga', LABELS.fpga, fpga.error.message));
-    return fpga;
+  if (shouldRun()) {
+    onCheck(running('fpga', LABELS.fpga));
+    const fpga = await probe.fpgaInit();
+    if (!fpga.ok) {
+      onCheck(failing('fpga', LABELS.fpga, fpga.error.message));
+      return fpga;
+    }
+    onCheck(passing('fpga', LABELS.fpga, 'FPGA — initialisiert'));
+  } else {
+    onCheck(passing('fpga', LABELS.fpga, '— übersprungen'));
   }
-  onCheck(passing('fpga', LABELS.fpga, 'FPGA — initialisiert'));
 
   // Step 6 — firmware version + optional update
-  onCheck(running('firmware', LABELS.firmware));
-  const fwResult = await probe.firmwareVersion();
-  if (!fwResult.ok) {
-    onCheck(failing('firmware', LABELS.firmware, fwResult.error.message));
-    return fwResult;
-  }
-
-  const { version: currentVersion } = fwResult.value;
-
-  if (currentVersion === latestFirmwareVersion) {
-    onCheck(passing('firmware', LABELS.firmware, `Firmware ${currentVersion} — aktuell`));
-    return { ok: true, value: undefined };
-  }
-
-  // Firmware outdated — ask for confirmation before writing anything.
-  const latestPath = path.join(buildDir, firmwareBinaryName);
-  const info: FirmwareInfo = {
-    currentVersion,
-    latestVersion: latestFirmwareVersion,
-    latestPath,
-    changelog: readChangelog(buildDir),
-  };
-
-  if (!onFirmwareUpdate) {
-    // No confirmation callback — treat outdated firmware as a non-fatal warning.
-    onCheck(passing('firmware', LABELS.firmware,
-      `Firmware ${currentVersion} → ${latestFirmwareVersion} (Update verfügbar)`));
-    return { ok: true, value: undefined };
-  }
-
-  const confirmed = await onFirmwareUpdate(info);
-  if (!confirmed) {
-    onCheck(failing('firmware', LABELS.firmware,
-      `Firmware-Update abgelehnt. Version ${currentVersion} ist veraltet.`));
-    return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Firmware-Update erforderlich. Bitte bestätige das Update.' } };
-  }
-
-  // Write the backup BEFORE any writes to the device.
-  try {
-    writeBackup(backupDir, currentVersion);
-  } catch {
-    onCheck(failing('firmware', LABELS.firmware, 'Firmware-Backup konnte nicht geschrieben werden.'));
-    return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Firmware-Backup fehlgeschlagen. Flash abgebrochen.' } };
-  }
-
-  onCheck({ id: 'firmware', label: LABELS.firmware,
-    detail: `Firmware wird aktualisiert: ${currentVersion} → ${latestFirmwareVersion}…`, status: 'running' });
-
-  const flashResult = await probe.flash(latestPath);
-  if (!flashResult.ok) {
-    // Flash failed — attempt rollback using the backup version.
-    onCheck({ id: 'firmware', label: LABELS.firmware,
-      detail: 'Flash fehlgeschlagen. Rollback auf Backup-Version…', status: 'running' });
-
-    const backupVersion = readBackup(backupDir);
-    if (backupVersion) {
-      const backupPath = path.join(buildDir, `firmware-${backupVersion}.bin`);
-      if (fs.existsSync(backupPath)) {
-        await probe.flash(backupPath);
-        // Whether rollback succeeded or not, report the original flash failure.
-      }
+  if (shouldRun()) {
+    onCheck(running('firmware', LABELS.firmware));
+    const fwResult = await probe.firmwareVersion();
+    if (!fwResult.ok) {
+      onCheck(failing('firmware', LABELS.firmware, fwResult.error.message));
+      return fwResult;
     }
 
-    onCheck(failing('firmware', LABELS.firmware,
-      `Firmware-Flash fehlgeschlagen. Rollback auf ${currentVersion ?? 'Backup'} ausgeführt.`));
-    return flashResult;
+    const { version: currentVersion } = fwResult.value;
+
+    if (currentVersion === latestFirmwareVersion) {
+      onCheck(passing('firmware', LABELS.firmware, `Firmware ${currentVersion} — aktuell`));
+      return { ok: true, value: undefined };
+    }
+
+    const latestPath = path.join(buildDir, firmwareBinaryName);
+    const info: FirmwareInfo = {
+      currentVersion,
+      latestVersion: latestFirmwareVersion,
+      latestPath,
+      changelog: readChangelog(buildDir),
+    };
+
+    if (!onFirmwareUpdate) {
+      onCheck(passing('firmware', LABELS.firmware,
+        `Firmware ${currentVersion} → ${latestFirmwareVersion} (Update verfügbar)`));
+      return { ok: true, value: undefined };
+    }
+
+    const confirmed = await onFirmwareUpdate(info);
+    if (!confirmed) {
+      onCheck(failing('firmware', LABELS.firmware,
+        `Firmware-Update abgelehnt. Version ${currentVersion} ist veraltet.`));
+      return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Firmware-Update erforderlich. Bitte bestätige das Update.' } };
+    }
+
+    // Write version string + copy current binary BEFORE any writes to the device.
+    try {
+      writeBackup(backupDir, currentVersion, buildDir);
+    } catch {
+      onCheck(failing('firmware', LABELS.firmware, 'Firmware-Backup konnte nicht geschrieben werden.'));
+      return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Firmware-Backup fehlgeschlagen. Flash abgebrochen.' } };
+    }
+
+    onCheck({ id: 'firmware', label: LABELS.firmware,
+      detail: `Firmware wird aktualisiert: ${currentVersion} → ${latestFirmwareVersion}…`, status: 'running' });
+
+    const flashResult = await probe.flash(latestPath);
+    if (!flashResult.ok) {
+      onCheck({ id: 'firmware', label: LABELS.firmware,
+        detail: 'Flash fehlgeschlagen. Rollback auf Backup-Version…', status: 'running' });
+
+      // Rollback: use the binary we copied to backupDir, not a lookup by version string.
+      const backupBinPath = path.join(backupDir, 'firmware-backup.bin');
+      const backupVersion = readBackupVersion(backupDir);
+      if (fs.existsSync(backupBinPath)) {
+        await probe.flash(backupBinPath);
+      }
+
+      onCheck(failing('firmware', LABELS.firmware,
+        `Firmware-Flash fehlgeschlagen. Rollback auf ${backupVersion ?? 'Backup'} ausgeführt.`));
+      return flashResult;
+    }
+
+    onCheck(passing('firmware', LABELS.firmware,
+      `Firmware ${latestFirmwareVersion} — erfolgreich aktualisiert`));
+  } else {
+    onCheck(passing('firmware', LABELS.firmware, '— übersprungen'));
   }
 
-  onCheck(passing('firmware', LABELS.firmware,
-    `Firmware ${latestFirmwareVersion} — erfolgreich aktualisiert`));
   return { ok: true, value: undefined };
 }

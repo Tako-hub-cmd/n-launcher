@@ -22,6 +22,7 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_CHECKSUM:        { message: 'Download-Prüfsumme ungültig.',                   recommendation: 'Prüfe deine Internetverbindung und lade erneut.' },
   E_INTEGRITY:       { message: 'Datei-Integrität verletzt.',                     recommendation: 'Installiere die Anwendung neu.' },
   E_TIMEOUT:         { message: 'Zeitüberschreitung.',                            recommendation: 'Prüfe deine Internetverbindung.' },
+  E_NOT_IMPLEMENTED: { message: 'Funktion noch nicht implementiert.',              recommendation: 'Diese Funktion ist in der aktuellen Version noch nicht verfügbar.' },
 };
 
 /** Returns the table entry for a code, or a generic fallback. */

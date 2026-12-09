@@ -8,7 +8,7 @@ import { fail } from './probe';
 import type { Result } from '../types';
 
 const NOT_IMPL = (): Result<never> =>
-  fail('E_DMA_NOT_FOUND', 'FtdiProbe ist noch nicht implementiert.');
+  fail('E_NOT_IMPLEMENTED', 'FtdiProbe: native Bindings noch nicht eingebunden.');
 
 export class FtdiProbe implements DmaProbe {
   async platform(): Promise<Result<void>> { return NOT_IMPL(); }

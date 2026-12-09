@@ -20,6 +20,11 @@ const DATA_DIR = app.getPath('userData');
 const TOKEN_PATH = path.join(DATA_DIR, 'rt.bin');
 const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
 export const BUILDS_DIR = path.join(DATA_DIR, 'builds');
+// Firmware backups go to %LOCALAPPDATA%\Nexus\ so they survive ASAR updates (read-only inside ASAR).
+export const FIRMWARE_BACKUP_DIR = path.join(
+  process.env['LOCALAPPDATA'] ?? DATA_DIR,
+  'Nexus',
+);
 
 export interface Settings {
   windowX?: number;
