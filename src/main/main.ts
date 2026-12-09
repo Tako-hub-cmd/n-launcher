@@ -5,6 +5,7 @@ import { Flow } from './flow';
 import { registerIpc } from './ipc';
 import { devSamples, getScenario, mockService, setScenario } from '../mock/scenario';
 import { cleanOrphanedBuilds, loadSettings } from './storage';
+import networkConfig from '../../loader/api/network.json';
 
 // Only an unpackaged build is a dev build. No CLI flag can turn dev mode on in a shipped app.
 const isDev = !app.isPackaged;
@@ -42,17 +43,23 @@ app.on('web-contents-created', (_e, contents) => {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 });
 
-function lockDownSession(): void {
+function lockDownSession(apiHost: string): void {
   const ses = session.defaultSession;
 
   ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
   ses.setDevicePermissionHandler(() => false);
 
-  // No network for the entire run: anything that is not a local file or the DevTools UI is cancelled.
+  // Allow only local files, DevTools, and HTTPS to the single configured API host.
+  // Every other destination is cancelled and logged.
+  const apiPrefix = `https://${apiHost}/`;
   ses.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = details.url.startsWith('file://') || details.url.startsWith('devtools://');
-    if (!allowed) console.warn(`[netz-sperre] blockiert: ${details.url}`);
+    const { url } = details;
+    const allowed =
+      url.startsWith('file://') ||
+      url.startsWith('devtools://') ||
+      url.startsWith(apiPrefix);
+    if (!allowed) console.warn(`[netz-sperre] blockiert: ${url}`);
     callback({ cancel: !allowed });
   });
 }
@@ -100,7 +107,7 @@ function createWindow(): BrowserWindow {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
-  lockDownSession();
+  lockDownSession(networkConfig.apiHost);
 
   cleanOrphanedBuilds(loadSettings().lastBuild ?? null);
 
