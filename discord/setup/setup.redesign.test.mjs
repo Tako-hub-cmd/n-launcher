@@ -168,12 +168,14 @@ test('matching: names, aliases, env IDs, never two candidates, required channels
   assert.deepEqual(errs.stay.map((x) => [x.ch.id, x.why]), [['21', 'archivierte Threads nicht lesbar (403); bleibt, auch mit --force-delete']]);
 });
 
-test('wrangler.toml: TICKET_CHANNEL_ID from [vars] and [env.prod.vars]; the repo file has none yet', () => {
+test('wrangler.toml: TICKET_CHANNEL_ID from [vars] and [env.prod.vars]; the repo file names one channel', () => {
   const sample = '[vars]\nTICKET_CHANNEL_ID  = "111"\nTEAM_ROLE_ID = ""\n[env.prod.vars]\nTICKET_CHANNEL_ID = "222"\n# TICKET_CHANNEL_ID = "333"\n';
   assert.deepEqual(wranglerValues(sample, 'TICKET_CHANNEL_ID'), ['111', '222']);
   assert.deepEqual(wranglerValues(sample, 'TEAM_ROLE_ID'), []);
   const real = readFileSync(new URL('../../worker/wrangler.toml', import.meta.url), 'utf8');
-  assert.deepEqual(wranglerValues(real, 'TICKET_CHANNEL_ID'), []);
+  const ids = wranglerValues(real, 'TICKET_CHANNEL_ID');
+  assert.ok(ids.every((v) => /^\d{17,20}$/.test(v)), 'only snowflake IDs');
+  assert.ok(new Set(ids).size <= 1, 'staging and prod use the same #tickets channel');
 });
 
 test('state directory: outside the repository by default, overridable, in-repo state ignored by git', () => {

@@ -1,7 +1,8 @@
 // applied.json: what this tool created or changed on the server, written after every
 // successful step so an interrupted run can be inspected, continued and rolled back.
 // It lives in the state directory outside the repository (setup.mjs statePaths()).
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 export function emptyJournal(guildId) {
   const now = new Date().toISOString();
@@ -37,6 +38,8 @@ export async function loadJournal(file) {
 
 export async function saveJournal(file, journal) {
   journal.updatedAt = new Date().toISOString();
+  // The state directory lives outside the repo and may not exist on the first run.
+  await mkdir(dirname(file), { recursive: true });
   await writeFile(`${file}.tmp`, JSON.stringify(journal, null, 2) + '\n');
   await rename(`${file}.tmp`, file);
 }
