@@ -28,6 +28,11 @@ export function fakeDiscord({ guild = {}, roles, channels = [], botPermissions =
     stickers: [],
     messages: {},
     pins: {},
+    threads: [],      // active threads: { id, parent_id }
+    archived: {},     // channel id -> archived public threads
+    onboarding: { default_channel_ids: [], prompts: [] },
+    automod: [],
+    bodies: [],       // [method, path, body] of every JSON or multipart write
     calls: [],
   };
   const json = (body, status = 200) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -53,8 +58,14 @@ export function fakeDiscord({ guild = {}, roles, channels = [], botPermissions =
     const injected = await hooks.before?.(method, path, init, s);
     if (injected) return injected;
     const { body, files, form } = parseBody(init);
+    if (method !== 'GET') s.bodies.push([method, path, body]);
     const g = `/guilds/${GUILD}`;
     let m;
+
+    if (path === `${g}/threads/active`) return json({ threads: s.threads, members: [] });
+    if (path === `${g}/onboarding`) return json(s.onboarding);
+    if (path === `${g}/auto-moderation/rules`) return json(s.automod);
+    if ((m = path.match(/^\/channels\/(\d+)\/threads\/archived\/public$/))) return json({ threads: s.archived[m[1]] ?? [], has_more: false });
 
     if (path === g && method === 'GET') return json(s.guild);
     if (path === g && method === 'PATCH') { for (const k of Object.keys(body)) s.guild[k] = body[k] ? `set:${body[k].length}` : null; return json(s.guild); }
@@ -129,7 +140,7 @@ export function fakeDiscord({ guild = {}, roles, channels = [], botPermissions =
       if ('attachments' in body) msg.attachments = files.map((f) => ({ id: id(), filename: f }));
       return json(msg);
     }
-    if ((m = path.match(/^\/channels\/(\d+)\/pins\/(\d+)$/))) { s.pins[m[1]] = m[2]; return json(null, 204); }
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/pins\/(\d+)$/)) && method === 'PUT') { s.pins[m[1]] = m[2]; return json(null, 204); }
     throw new Error(`unhandled ${method} ${path}`);
   }
   return { s, fetch };

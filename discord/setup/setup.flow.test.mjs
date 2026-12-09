@@ -89,7 +89,7 @@ function fakeDiscord() {
       if (method === 'PATCH') { msg.content = body.content; msg.components = body.components; return json(msg); }
       s.messages[m[1]] = list.filter((x) => x.id !== m[2]); return json(null, 204);
     }
-    if ((m = path.match(/^\/channels\/(\d+)\/pins\/(\d+)$/))) { s.pins[m[1]] = m[2]; return json(null, 204); }
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/pins\/(\d+)$/)) && method === 'PUT') { s.pins[m[1]] = m[2]; return json(null, 204); }
     throw new Error(`unhandled ${method} ${path}`);
   }
   return { s, fetch };

@@ -280,10 +280,11 @@ export async function createOnce(post, find, { tries = 3 } = {}) {
   }
 }
 
-// Steps of the redesign (--redesign), in the order they run. `delete` only acts with --delete-old.
-export const REDESIGN_CATEGORIES = ['delete', 'roles', 'emojis', 'stickers', 'channels', 'images', 'posts'];
+// Steps of the redesign (--redesign), in the order they run. `delete` only acts with --delete-old,
+// and last: after roles and every structure channel are in place.
+export const REDESIGN_CATEGORIES = ['roles', 'emojis', 'stickers', 'channels', 'images', 'posts', 'delete'];
 const ALL_CATEGORIES = [...new Set([...CATEGORIES, ...REDESIGN_CATEGORIES])];
-const VALUE_FLAGS = ['--only', '--keep', '--download-url', '--download-file', '--download-version'];
+const VALUE_FLAGS = ['--only', '--keep', '--force-delete', '--download-url', '--download-file', '--download-version'];
 
 export function parseArgs(argv) {
   const has = (f) => argv.includes(f);
@@ -316,6 +317,8 @@ export function parseArgs(argv) {
     : CATEGORIES.filter((c) => c !== 'posts' || has('--post')));
   const deleteOld = has('--delete-old');
   if (deleteOld && !redesign) throw new Error('--delete-old gibt es nur zusammen mit --redesign');
+  const force = list(value('--force-delete'));
+  if (force.length && !deleteOld) throw new Error('--force-delete gibt es nur zusammen mit --delete-old');
   return {
     apply: has('--apply'),
     rollback,
@@ -324,6 +327,7 @@ export function parseArgs(argv) {
     forceGuild: has('--force-guild'),
     showContent: has('--show-content'),
     keep: list(value('--keep')),
+    force,
     downloadUrl: value('--download-url'),
     downloadFile: value('--download-file'),
     downloadVersion: value('--download-version'),

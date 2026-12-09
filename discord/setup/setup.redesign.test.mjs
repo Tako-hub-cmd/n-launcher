@@ -7,8 +7,10 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeDiscord, harness, GUILD } from './fake-discord.mjs';
-import { STRUCTURE_CHANNELS, STRUCTURE, overwritesFor, plainName, matchStructure, planOld, findByFooter, P } from './redesign.mjs';
+import { STRUCTURE_CHANNELS, STRUCTURE, overwritesFor, plainName, matchStructure, planOld, findByFooter, P, mergeOverwrites, wranglerValues } from './redesign.mjs';
+import { KUNDE_AUTO } from '../design/structure.mjs';
 import { parseArgs } from './lib.mjs';
+import { statePaths } from './setup.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'nexus-redesign-'));
 const channelRe = /^(GET|POST|PATCH|DELETE|PUT) \/channels\/\d+$/;
@@ -47,12 +49,13 @@ function oldServer(extra = {}) {
 const byName = (s, name) => s.channels.filter((c) => c.name === name);
 const role = (s, name) => s.guild.roles.find((r) => r.name === name);
 const allMessages = (s) => Object.values(s.messages).flat();
+const posted = (s, name) => s.messages[byName(s, name)[0]?.id] ?? [];
 
 // --- pure helpers ---------------------------------------------------------------------
 
 test('parseArgs: --redesign categories, values, --delete-old only with --redesign', () => {
   const a = parseArgs(['--redesign', '--keep', 'memes,410', '--download-url=https://x.example/a.exe', '--apply']);
-  assert.deepEqual([...a.cats], ['delete', 'roles', 'emojis', 'stickers', 'channels', 'images', 'posts']);
+  assert.deepEqual([...a.cats], ['roles', 'emojis', 'stickers', 'channels', 'images', 'posts', 'delete'], 'delete runs last');
   assert.deepEqual(a.keep, ['memes', '410']);
   assert.equal(a.downloadUrl, 'https://x.example/a.exe');
   assert.equal(a.deleteOld, false);
@@ -62,6 +65,8 @@ test('parseArgs: --redesign categories, values, --delete-old only with --redesig
   assert.throws(() => parseArgs(['--redesign', '--download-url']), /braucht einen Wert/);
   assert.throws(() => parseArgs(['--redesign', '--delete-olds']), /Unbekannter Schalter/);
   assert.ok(parseArgs(['--rollback']).cats.has('channels'));
+  assert.deepEqual(parseArgs(['--redesign', '--delete-old', '--force-delete', 'offtopic,410']).force, ['offtopic', '410']);
+  assert.throws(() => parseArgs(['--redesign', '--force-delete', 'x']), /nur zusammen mit --delete-old/);
 });
 
 test('plainName strips emoji prefixes and umlauts', () => {
@@ -70,6 +75,13 @@ test('plainName strips emoji prefixes and umlauts', () => {
   assert.equal(plainName('┃faq'), 'faq');
   assert.equal(plainName('--regeln--'), 'regeln');
   assert.equal(plainName('Mod Log'), 'mod-log');
+  assert.equal(plainName('💬·chat'), 'chat');
+  assert.equal(plainName('🛡️│team'), 'team');
+  assert.equal(plainName('01・regeln'), 'regeln');
+  // A separator after letters belongs to the name: no false match with #regeln.
+  assert.equal(plainName('alt | regeln'), 'alt-regeln');
+  assert.equal(plainName('alt·regeln'), 'alt-regeln');
+  assert.equal(plainName('faq ┃ 📌'), 'faq');
 });
 
 test('overwrites: read-only for @everyone, threads in #tickets, hidden community, bot always allowed', () => {
@@ -84,8 +96,19 @@ test('overwrites: read-only for @everyone, threads in #tickets, hidden community
   assert.equal(get(tickets, 'B').type, 1);
   assert.ok(bits(get(tickets, 'B'), 'allow') & P.CREATE_PRIVATE_THREADS);
   const chat = overwritesFor(STRUCTURE_CHANNELS.find((c) => c.key === 'chat').access, ids).overwrites;
-  assert.ok(bits(get(chat, 'E'), 'deny') & P.VIEW_CHANNEL);
-  assert.ok(bits(get(chat, 'K'), 'allow') & P.SEND_MESSAGES);
+  // Owner decision 3: Kunde by hand, so #chat is open to every member; Kunde keeps its read right.
+  assert.equal(KUNDE_AUTO, false);
+  assert.ok(!(bits(get(chat, 'E'), 'deny') & P.VIEW_CHANNEL));
+  assert.ok(bits(get(chat, 'E'), 'allow') & P.SEND_MESSAGES);
+  assert.equal(bits(get(chat, 'K'), 'allow'), P.VIEW_CHANNEL | P.READ_MESSAGE_HISTORY);
+  const vorschlaege = STRUCTURE_CHANNELS.find((c) => c.key === 'vorschlaege').access;
+  assert.deepEqual(vorschlaege, STRUCTURE_CHANNELS.find((c) => c.key === 'chat').access, 'one switch for both channels');
+  // Adopted channels keep overwrites of roles and members the proposal does not manage.
+  const merged = mergeOverwrites(
+    [{ id: 'E', type: 0, allow: '0', deny: '1024' }, { id: 'M', type: 0, allow: '2048', deny: '0' }, { id: '77', type: 1, allow: '1024', deny: '0' }],
+    [{ id: 'E', type: 0, allow: '1024', deny: '0' }], ['E', 'K', 'T', 'A', 'B']);
+  assert.deepEqual(merged.overwrites.map((o) => [o.id, o.allow, o.deny]), [['77', '1024', '0'], ['E', '1024', '0'], ['M', '2048', '0']]);
+  assert.deepEqual(merged.foreign.map((o) => o.id), ['77', 'M']);
   const team = overwritesFor(STRUCTURE_CHANNELS.find((c) => c.key === 'team').access, ids).overwrites;
   assert.equal(get(team, 'K'), undefined, 'hidden from @everyone already, no extra deny for Kunde');
   // A bot without "Pin messages" cannot grant it: the bit is dropped and reported.
@@ -111,18 +134,51 @@ test('matching: names, aliases, env IDs, never two candidates, required channels
   assert.equal(m.byKey.regeln.id, '1');
   assert.equal(m.byKey.chat.id, '2', 'exact name beats alias');
   assert.equal(m.byKey.tickets.id, '5', 'ID from the environment');
-  assert.equal(m.byKey.log.id, '6', 'community-updates channel becomes #log');
-  assert.equal(m.byKey.willkommen.id, '7');
+  assert.equal(m.byKey.log, null, 'the community-updates channel is never hidden inside #log');
+  assert.equal(m.byKey.willkommen.id, '7', 'the system channel may become the visible #willkommen');
   const old = planOld(chans, m, { guild, keep: ['general'] });
   assert.deepEqual(old.remove.map((c) => c.id), ['4', '8'], 'forum #tickets cannot become a text channel; category last');
-  assert.deepEqual(old.stay.map((x) => x.ch.id), ['3']);
-  // Two equally good candidates: none is taken.
-  const two = matchStructure([{ id: '1', name: 'faq', type: 0 }, { id: '2', name: '❓・faq', type: 0 }], {});
+  assert.deepEqual(old.stay.map((x) => [x.ch.id, x.why]), [['3', '--keep'], ['6', 'Community-Updates-Kanal, von Discord benötigt']]);
+  // Two equally good candidates: none is taken, and neither is ever deleted.
+  const twoChans = [{ id: '1', name: 'faq', type: 0, position: 0 }, { id: '2', name: '❓・faq', type: 0, position: 1 }];
+  const two = matchStructure(twoChans, {});
   assert.equal(two.byKey.faq, null);
-  assert.match(two.notes.join(), /mehrere Kandidaten/);
-  // Required channels are never on the delete list, even unmatched.
-  const req = planOld([{ id: '9', name: 'x-rules', type: 0, position: 0 }], { used: new Set() }, { guild: { rules_channel_id: '9' } });
-  assert.deepEqual([req.remove.length, req.stay[0].why], [0, 'Regelkanal der Community, von Discord benötigt']);
+  assert.match(two.notes.join(), /mehrere Kandidaten.*keiner davon wird gelöscht/);
+  const twoOld = planOld(twoChans, two, { force: ['faq', '❓・faq'] });
+  assert.deepEqual(twoOld.remove, []);
+  assert.deepEqual(twoOld.stay.map((x) => x.why), ['einer von mehreren Kandidaten für ❓・faq, wird nie gelöscht', 'einer von mehreren Kandidaten für ❓・faq, wird nie gelöscht']);
+  // Ticket channels by name pattern, as the setup before the redesign found them.
+  assert.equal(matchStructure([{ id: '1', name: '🎫┃support-tickets', type: 0 }], {}).byKey.tickets.id, '1');
+  const twoTickets = matchStructure([{ id: '1', name: 'support-tickets', type: 0 }, { id: '2', name: 'ticket-archiv', type: 0 }], {});
+  assert.equal(twoTickets.byKey.tickets, null);
+  assert.deepEqual([...twoTickets.ambiguous.keys()], ['1', '2']);
+  // Required channels are never on the delete list, even unmatched; nor is the AFK channel.
+  const req = planOld([{ id: '9', name: 'x-rules', type: 0, position: 0 }, { id: '10', name: 'afk', type: 2, position: 1 }],
+    { used: new Set() }, { guild: { rules_channel_id: '9', afk_channel_id: '10' } });
+  assert.deepEqual([req.remove.length, req.stay.map((x) => x.why)], [0, ['Regelkanal der Community, von Discord benötigt', 'AFK-Kanal, von Discord benötigt']]);
+  // Active threads keep a channel unless --force-delete names it; unknown threads keep text channels.
+  const thr = [{ id: '20', name: 'offtopic', type: 0, position: 0 }, { id: '21', name: 'memes', type: 0, position: 1 }, { id: '22', name: 'Lounge', type: 2, position: 2 }];
+  const none = { used: new Set() };
+  const counted = planOld(thr, none, { threads: new Map([['20', 2]]) });
+  assert.deepEqual(counted.stay.map((x) => [x.ch.id, x.why]), [['20', '2 aktive(r) Thread(s); löschen nur mit --force-delete offtopic']]);
+  assert.deepEqual(planOld(thr, none, { threads: new Map([['20', 2]]), force: ['offtopic'] }).remove.map((c) => c.id), ['20', '21', '22']);
+  assert.deepEqual(planOld(thr, none, { threads: null }).remove.map((c) => c.id), ['22'], 'threads unreadable: only the voice channel goes');
+});
+
+test('wrangler.toml: TICKET_CHANNEL_ID from [vars] and [env.prod.vars]; the repo file has none yet', () => {
+  const sample = '[vars]\nTICKET_CHANNEL_ID  = "111"\nTEAM_ROLE_ID = ""\n[env.prod.vars]\nTICKET_CHANNEL_ID = "222"\n# TICKET_CHANNEL_ID = "333"\n';
+  assert.deepEqual(wranglerValues(sample, 'TICKET_CHANNEL_ID'), ['111', '222']);
+  assert.deepEqual(wranglerValues(sample, 'TEAM_ROLE_ID'), []);
+  const real = readFileSync(new URL('../../worker/wrangler.toml', import.meta.url), 'utf8');
+  assert.deepEqual(wranglerValues(real, 'TICKET_CHANNEL_ID'), []);
+});
+
+test('state directory: outside the repository by default, overridable, in-repo state ignored by git', () => {
+  assert.equal(statePaths({ USERPROFILE: 'C:\\Users\\owner' }).dir, join('C:\\Users\\owner', 'nexus-discord-state'));
+  assert.equal(statePaths({ USERPROFILE: 'C:\\Users\\owner' }).journal, join('C:\\Users\\owner', 'nexus-discord-state', 'applied.json'));
+  assert.equal(statePaths({ USERPROFILE: 'C:\\U', NEXUS_SETUP_STATE_DIR: 'D:\\state' }).backup, join('D:\\state', 'backup'));
+  const ignore = readFileSync(new URL('../../.gitignore', import.meta.url), 'utf8').split(/\r?\n/);
+  for (const line of ['discord/setup/applied.json', 'discord/setup/applied.json.tmp', 'discord/setup/backup/', 'nexus-discord-state/']) assert.ok(ignore.includes(line), line);
 });
 
 test('findByFooter starts at the header image and never takes more than the post has', () => {
@@ -141,15 +197,19 @@ test('dry run never writes and lists what would be deleted', async () => {
   const plan = await run('--redesign');
   assert.deepEqual(writes(fake.s.calls), [], 'plan must only read');
   assert.ok(!existsSync(join(dir, 'applied.json')), 'no journal written');
+  assert.ok(plan.includes(`Journal und Sicherungen: ${dir}\n`), 'the plan names the state directory');
+  assert.match(plan, /Mit --apply schreibende Schritte \(höchstens\): Rollen \d+, Emojis 36, Sticker 5, Kanäle 18, Bilder 3, Beiträge 6\n/);
   assert.match(plan, /WIRD GELÖSCHT — 4 alte Kanäle und Kategorien.*nur mit --apply --delete-old/);
-  assert.match(plan, /Nachrichten lassen sich NICHT sichern/);
+  assert.ok(plan.indexOf('WIRD GELÖSCHT') > plan.indexOf('Beiträge (angeheftet)'), 'deletion is the last section');
+  assert.match(plan, /Nachrichten und Threads lassen sich NICHT sichern/);
   assert.match(plan, /–\s+#offtopic \(Text, 3 Nachrichten\)\s+\(bleibt: ohne --delete-old wird nichts gelöscht\)/);
-  assert.match(plan, /–\s+#Lounge \(Sprachkanal, in VOICE\)/);
+  assert.match(plan, /–\s+#Lounge \(Sprachkanal, 0 Nachrichten, in VOICE\)/);
   assert.match(plan, /–\s+Kategorie VOICE/);
   assert.match(plan, /bleibt: #begruessung .*Systemnachrichten-Kanal, von Discord benötigt/);
   assert.match(plan, /bleibt: Kategorie INFO .*enthält #begruessung/);
-  assert.match(plan, /Hinweis: #moderator-only ist der Community-Updates-Kanal und wird zu 📋・log/);
-  assert.match(plan, /○\s+Rolle Kunde anlegen\s+\(Farbe #F2F2F4, getrennt angezeigt, Icon role_kunde\.png\)/);
+  assert.match(plan, /bleibt: #moderator-only \(Text, 0 Nachrichten\)\s+\(Community-Updates-Kanal, von Discord benötigt\)/);
+  assert.match(plan, /○\s+Kanal 📋・log anlegen/, 'the community-updates channel is not hidden inside #log');
+  assert.match(plan, /○\s+Rolle Kunde anlegen\s+\(Farbe #F2F2F4, getrennt angezeigt, Icon role_kunde\.png im nächsten Schritt\)\n\s+○\s+Rollen-Icon Kunde\n/);
   assert.match(plan, /bleibt: Rolle Member\s+\(nicht im Vorschlag, wird nie gelöscht\)/);
   assert.match(plan, /○\s+Kanal #faq → ❓・faq übernehmen\s+\(ändert: Name, Thema, Kategorie, Position, Rechte · Text in HILFE/);
   assert.match(plan, /○\s+Kanal 💬・chat|Kanal #general → 💬・chat übernehmen/);
@@ -161,6 +221,8 @@ test('dry run never writes and lists what would be deleted', async () => {
 
   const withDelete = await run('--redesign', '--delete-old');
   assert.deepEqual(writes(fake.s.calls), [], 'a plan with --delete-old must only read as well');
+  assert.match(withDelete, /○\s+Voraussetzung: alle Rollen, Kategorien und Kanäle des neuen Aufbaus stehen\s+\(vor diesem Lauf fehlen \d+; wird nach Rollen und Kanälen erneut geprüft\)/);
+  assert.match(withDelete, /Mit --apply schreibende Schritte \(höchstens\): .*Beiträge 6, Löschen 4\n/);
   assert.match(withDelete, /○\s+Sicherung der Einstellungen von 4 Kanälen und Kategorien schreiben/);
   assert.match(withDelete, /○\s+löschen: #offtopic \(Text, 3 Nachrichten\)/);
   assert.match(withDelete, /○\s+löschen: Kategorie VOICE/);
@@ -194,18 +256,26 @@ test('apply without --delete-old builds the structure, posts embeds and deletes 
   assert.equal(role(s, 'Kunde').color, 0xF2F2F4);
   assert.equal(role(s, 'Kunde').hoist, true);
   assert.ok(role(s, 'Kunde').icon, 'Kunde icon set at boost level 2');
+  const roleCreates = s.bodies.filter(([m, p]) => m === 'POST' && p === `/guilds/${GUILD}/roles`);
+  assert.equal(roleCreates.length, 2);
+  assert.ok(roleCreates.every(([, , b]) => !('icon' in b)), 'roles are created without an icon; the icon is its own PATCH');
+  assert.ok(s.bodies.some(([m, p, b]) => m === 'PATCH' && p === `/guilds/${GUILD}/roles/${role(s, 'Kunde').id}` && b.icon));
+  assert.match(out, /Schreibende Schritte in diesem Lauf \(höchstens\): Rollen \d+, Emojis 36/);
+  assert.ok(out.indexOf('Schreibende Schritte in diesem Lauf') < out.indexOf('✓'), 'summary before the first write');
   assert.ok(role(s, 'Benachrichtigungen'));
   assert.equal(role(s, 'Admin').color, 0xE8202F);
   assert.ok(role(s, 'Admin').icon);
   assert.ok(role(s, 'Member'));
   assert.equal(s.emojis.length, 36);
 
-  // Permissions: #tickets threads only for @everyone, #chat hidden from @everyone, bot allowed everywhere.
+  // Permissions: #tickets threads only for @everyone, #chat open to members, bot allowed everywhere.
   const ow = (name, id) => byName(s, name)[0].permission_overwrites.find((o) => o.id === id);
   assert.ok(BigInt(ow('🎫・tickets', GUILD).deny) & P.SEND_MESSAGES);
   assert.ok(BigInt(ow('🎫・tickets', GUILD).allow) & P.SEND_MESSAGES_IN_THREADS);
-  assert.ok(BigInt(ow('💬・chat', GUILD).deny) & P.VIEW_CHANNEL);
-  assert.ok(BigInt(ow('💬・chat', role(s, 'Kunde').id).allow) & P.SEND_MESSAGES);
+  assert.ok(BigInt(ow('💬・chat', GUILD).allow) & P.SEND_MESSAGES, '#chat: every member writes (Kunde by hand)');
+  assert.ok(BigInt(ow('📮・vorschläge', GUILD).allow) & P.VIEW_CHANNEL);
+  assert.equal(BigInt(ow('💬・chat', role(s, 'Kunde').id).allow), P.VIEW_CHANNEL | P.READ_MESSAGE_HISTORY);
+  assert.ok(BigInt(ow('🛡️・team', GUILD).deny) & P.VIEW_CHANNEL);
   assert.ok(BigInt(ow('🛡️・team', '201').allow) & P.SEND_MESSAGES);
   assert.ok(ow('📈・status', 'bot'));
 
@@ -221,6 +291,7 @@ test('apply without --delete-old builds the structure, posts embeds and deletes 
   assert.equal(tickets[0].embeds.at(-1).footer.icon_url, 'attachment://footer.png');
   assert.match(tickets[0].embeds[0].fields.find((f) => f.name === 'Support').value, /<#\d+>/);
   assert.equal(s.pins['404'], tickets[0].id);
+  assert.ok(s.calls.includes(`PUT /channels/404/messages/pins/${tickets[0].id}`), 'pins via /messages/pins/');
   const willkommen = posted('📌・willkommen')[0];
   assert.match(willkommen.components[0].components[0].url, new RegExp(`^https://discord.com/channels/${GUILD}/402$`));
   assert.doesNotMatch(JSON.stringify(allMessages(s)), /\{\{/, 'no unresolved placeholder');
@@ -281,9 +352,12 @@ test('--delete-old writes the backup first, keeps required and --keep channels, 
   assert.deepEqual(['407', '409', '408'].filter((id) => s.channels.find((c) => c.id === id)), [], 'offtopic, Lounge and VOICE deleted');
   const del = s.calls.filter((c) => /^DELETE \/channels\/\d+$/.test(c));
   assert.ok(del.indexOf('DELETE /channels/409') < del.indexOf('DELETE /channels/408'), 'channel before its category');
+  const lastBuild = Math.max(...s.calls.map((c, i) => (/^(POST|PATCH) \/channels\/\d+\/messages|^PUT .*\/pins\/|^POST \/guilds\/\d+\/channels/.test(c) ? i : -1)));
+  assert.ok(s.calls.indexOf(del[0]) > lastBuild, 'deletion only after channels and posts');
+  assert.match(out, /✓\s+Voraussetzung: alle Rollen, Kategorien und Kanäle des neuen Aufbaus stehen/);
   for (const id of ['402', '406', '411', '410', '401']) assert.ok(s.channels.find((c) => c.id === id), `${id} survives`);
   assert.equal(s.channels.find((c) => c.id === '402').name, '📕・regeln', 'rules channel reused, not deleted');
-  assert.equal(s.channels.find((c) => c.id === '406').name, '📋・log', 'community updates channel reused as #log');
+  assert.equal(s.channels.find((c) => c.id === '406').name, 'moderator-only', 'community updates channel kept as it is, not hidden in #log');
   assert.equal(s.channels.find((c) => c.id === '411').name, 'begruessung', 'system channel kept as it is');
 
   const journal = JSON.parse(readFileSync(join(dir, 'applied.json'), 'utf8'));
@@ -292,7 +366,8 @@ test('--delete-old writes the backup first, keeps required and --keep channels, 
   const offtopic = backup.channels.find((c) => c.id === '407');
   assert.deepEqual([offtopic.name, offtopic.topic, offtopic.position, offtopic.permission_overwrites[0].deny], ['offtopic', 'Alles andere', 6, '2048']);
   assert.equal(backup.channels.find((c) => c.id === '409').parentName, 'VOICE');
-  assert.match(backup.hinweis, /Nachrichten sind nicht gesichert/);
+  assert.match(backup.hinweis, /Nachrichten und Threads sind nicht gesichert/);
+  assert.equal(offtopic.inhalt, '3 Nachrichten');
 
   // #download with the real address and the checksum of the file.
   const dl = s.messages[s.channels.find((c) => c.name === '💾・download').id];
@@ -373,6 +448,174 @@ test('429 is retried; a failed step reports, keeps the journal and a re-run fini
   const tickets = s.messages[byName(s, '🎫・tickets')[0].id];
   assert.equal(tickets.length, 1);
   for (const name of ['📌・willkommen', '❓・faq', '📈・status']) assert.equal(s.messages[byName(s, name)[0].id].length, 1, name);
+});
+
+// --- safety review fixes ---------------------------------------------------------------
+
+const rejects = (p) => p.then(() => assert.fail('run should end with exit 1'), (err) => err.out ?? err.message);
+const oldIds = ['407', '408', '409', '410'];
+const alive = (s, list) => list.filter((id) => s.channels.some((c) => c.id === id));
+
+test('a rejected Kunde role refuses every deletion; a rejected icon never costs the role', async () => {
+  let failKunde = true;
+  let failIcon = true;
+  const fake = oldServer({
+    hooks: {
+      before: (method, path, init, s) => {
+        if (method === 'POST' && path === `/guilds/${GUILD}/roles` && failKunde && JSON.parse(init.body).name === 'Kunde') {
+          return new Response(JSON.stringify({ message: 'Invalid Form Body' }), { status: 400 });
+        }
+        const r = path.match(/^\/guilds\/\d+\/roles\/(\d+)$/);
+        if (method === 'PATCH' && r && failIcon && JSON.parse(init.body).icon && s.guild.roles.find((x) => x.id === r[1])?.name === 'Kunde') {
+          return new Response(JSON.stringify({ message: 'Invalid image' }), { status: 400 });
+        }
+        return undefined;
+      },
+    },
+  });
+  const { s } = fake;
+  const dir = tmp();
+  const run = await harness(fake, dir);
+  const first = await rejects(run('--redesign', '--apply', '--delete-old'));
+  assert.ok(!s.calls.some((c) => /^DELETE \/channels\/\d+$/.test(c)), 'nothing deleted');
+  assert.deepEqual(alive(s, oldIds), oldIds);
+  assert.match(first, /✗\s+Rolle Kunde anlegen/);
+  assert.match(first, /✗\s+Kanal 💬・chat anlegen|✗\s+Kanal #general → 💬・chat übernehmen/);
+  assert.match(first, /✗\s+Voraussetzung: alle Rollen.*\n\s+Löschen verweigert, nichts gelöscht\. Noch nicht fertig: Rolle Kunde, .*💬・chat/);
+  assert.match(first, /–\s+löschen: #offtopic .*\(nicht gelöscht: Voraussetzung oder Sicherung fehlt\)/);
+  assert.ok(!existsSync(join(dir, 'backup')), 'no backup written either');
+  assert.deepEqual(alive(s, ['402', '403', '404', '405']), ['402', '403', '404', '405'], 'the old channels are all still there');
+
+  // The role goes through; its icon is rejected. The role exists, the channels follow, deletion runs.
+  failKunde = false;
+  const second = await rejects(run('--redesign', '--apply', '--delete-old'));
+  assert.ok(role(s, 'Kunde'), 'Kunde exists without its icon');
+  assert.equal(role(s, 'Kunde').icon, null);
+  assert.match(second, /✗\s+Rollen-Icon Kunde\n\s+PATCH .* 400/);
+  assert.match(second, /✓\s+Voraussetzung: alle Rollen/);
+  assert.deepEqual(alive(s, oldIds), [], 'offtopic, memes, Lounge and VOICE deleted once everything stands');
+  assert.equal(byName(s, '💬・chat').length, 1);
+});
+
+test('ambiguous candidates against the server: a new channel is created and neither candidate is deleted', async () => {
+  const fake = fakeDiscord({ channels: [
+    { id: '501', name: 'faq', type: 0, position: 0 },
+    { id: '502', name: '❓┃faq', type: 0, position: 1 },
+    { id: '503', name: 'offtopic', type: 0, position: 2 },
+  ] });
+  const { s } = fake;
+  const run = await harness(fake, tmp());
+  const out = await run('--redesign', '--apply', '--delete-old', '--force-delete', 'faq');
+  assert.deepEqual(alive(s, ['501', '502', '503']), ['501', '502']);
+  assert.equal(byName(s, '❓・faq').length, 1);
+  assert.ok(!['501', '502'].includes(byName(s, '❓・faq')[0].id));
+  assert.match(out, /bleibt: #faq .*\(einer von mehreren Kandidaten für ❓・faq, wird nie gelöscht\)/);
+  assert.match(out, /Hinweis: ❓・faq: mehrere Kandidaten \(#faq, #❓┃faq\)/);
+});
+
+test('the worker ticket channel, active threads and forum posts protect channels; --force-delete overrides threads only', async () => {
+  const fake = fakeDiscord({ channels: [
+    { id: '601', name: 'support', type: 15, position: 0 },          // TICKET_CHANNEL_ID, but a forum: not adoptable
+    { id: '602', name: '🎫┃support-tickets', type: 0, position: 1 }, // adopted by name pattern
+    { id: '603', name: 'offtopic', type: 0, position: 2 },
+    { id: '604', name: 'memes', type: 0, position: 3 },
+    { id: '605', name: 'ideen-alt', type: 15, position: 4 },
+  ] });
+  const { s } = fake;
+  s.threads = [{ id: '7001', parent_id: '603' }, { id: '7002', parent_id: '604' }, { id: '7003', parent_id: '605' }];
+  s.archived['605'] = [{ id: '7004' }, { id: '7005' }];
+  process.env.TICKET_CHANNEL_ID = '601';
+  try {
+    const run = await harness(fake, tmp());
+    const plan = await run('--redesign', '--delete-old');
+    assert.match(plan, /Kanal #🎫┃support-tickets → 🎫・tickets übernehmen/);
+    assert.match(plan, /bleibt: #support \(Forum, 0 Beiträge \(0 aktiv\)\)\s+\(TICKET_CHANNEL_ID des Workers/);
+    assert.match(plan, /bleibt: #offtopic \(Text, 0 Nachrichten, 1 aktive\(r\) Thread\(s\)\)\s+\(1 aktive\(r\) Thread\(s\); löschen nur mit --force-delete offtopic\)/);
+    assert.match(plan, /bleibt: #ideen-alt \(Forum, 3 Beiträge \(1 aktiv\)\)/);
+    const out = await run('--redesign', '--apply', '--delete-old', '--force-delete', 'memes');
+    assert.deepEqual(alive(s, ['601', '602', '603', '604', '605']), ['601', '602', '603', '605']);
+    assert.match(out, /✓\s+löschen: #memes \(Text, 0 Nachrichten, 1 aktive\(r\) Thread\(s\)\)/);
+    assert.match(out, /Warnung: TICKET_CHANNEL_ID 601 \(Umgebung oder worker\/wrangler\.toml\) ist nicht der #tickets-Kanal 602/);
+  } finally {
+    delete process.env.TICKET_CHANNEL_ID;
+  }
+});
+
+test('Discord channels stay visible and undeleted: system, community updates, AFK, onboarding and AutoMod channels', async () => {
+  const fake = fakeDiscord({
+    guild: { system_channel_id: '801', public_updates_channel_id: '802', afk_channel_id: '803' },
+    channels: [
+      { id: '801', name: 'system', type: 0, position: 0, permission_overwrites: [{ id: GUILD, type: 0, allow: '0', deny: String(P.VIEW_CHANNEL) }] },
+      { id: '802', name: 'log', type: 0, position: 1 },
+      { id: '803', name: 'afk', type: 2, position: 2 },
+      { id: '804', name: 'start-hier-alt', type: 0, position: 3 },
+      { id: '805', name: 'automod-meldungen', type: 0, position: 4 },
+      { id: '806', name: 'offtopic', type: 0, position: 5 },
+    ],
+  });
+  const { s } = fake;
+  s.onboarding = { default_channel_ids: ['804'], prompts: [] };
+  s.automod = [{ name: 'Links', actions: [{ type: 2, metadata: { channel_id: '805' } }] }];
+  const run = await harness(fake, tmp());
+  const out = await run('--redesign', '--apply', '--delete-old');
+  assert.match(out, /Warnung: #system ist der Systemnachrichten-Kanal und ist für @everyone unsichtbar/);
+  assert.equal(s.channels.find((c) => c.id === '802').name, 'log', 'community updates channel not adopted as the hidden #log');
+  assert.notEqual(byName(s, '📋・log')[0].id, '802');
+  assert.deepEqual(alive(s, ['801', '802', '803', '804', '805', '806']), ['801', '802', '803', '804', '805']);
+  assert.match(out, /bleibt: #afk .*\(AFK-Kanal, von Discord benötigt\)/);
+  assert.match(out, /bleibt: #start-hier-alt .*\(Standardkanal im Onboarding\)/);
+  assert.match(out, /bleibt: #automod-meldungen .*\(AutoMod-Meldekanal der Regel „Links"\)/);
+});
+
+test('roles at or above the bot are never edited or reordered, even with Administrator', async () => {
+  const fake = oldServer();
+  const { s } = fake;
+  role(s, 'Admin').position = 11; // above the bot role (10)
+  const run = await harness(fake, tmp());
+  const out = await run('--redesign', '--apply');
+  assert.match(out, /Warnung: Rolle „Admin" steht auf oder über der höchsten Bot-Rolle/);
+  assert.match(out, /–\s+Rolle Admin ändern: Farbe\s+\(steht auf oder über der Bot-Rolle, bleibt unverändert\)/);
+  assert.match(out, /–\s+Rollen-Icon Admin\s+\(steht auf oder über der Bot-Rolle/);
+  assert.ok(!s.bodies.some(([m, p]) => m === 'PATCH' && p.endsWith(`/roles/${role(s, 'Admin').id}`)), 'Admin untouched');
+  assert.equal(role(s, 'Admin').color, 0xff0000);
+  const reorder = s.bodies.filter(([m, p]) => m === 'PATCH' && p === `/guilds/${GUILD}/roles`);
+  assert.ok(reorder.length >= 1);
+  assert.ok(reorder.every(([, , b]) => b.every((x) => x.id !== role(s, 'Admin').id && x.position < 10)));
+  assert.equal(role(s, 'Admin').position, 11);
+});
+
+test('pins need „Nachrichten anheften" or Administrator; announcements need the NEWS feature', async () => {
+  const all = (1n << 52n) - 1n;
+  const fake = oldServer({ guild: { features: ['BANNER', 'INVITE_SPLASH', 'ROLE_ICONS', 'COMMUNITY'] }, botPermissions: String(all & ~(1n << 3n) & ~P.PIN_MESSAGES) });
+  const { s } = fake;
+  const run = await harness(fake, tmp());
+  const out = await run('--redesign', '--apply');
+  assert.match(out, /Warnung: Bot fehlt „Nachrichten anheften" \(oder Administrator\)/);
+  assert.ok(!s.calls.some((c) => c.includes('/pins/')), 'no pin without the right, even with „Nachrichten verwalten"');
+  assert.match(out, /Warnung: Server ohne Ankündigungskanäle \(Funktion NEWS fehlt\)/);
+  assert.equal(byName(s, '📣・ankündigungen')[0].type, 0);
+  assert.equal(byName(s, '📝・changelog')[0].type, 0);
+  assert.equal(byName(s, '📮・vorschläge')[0].type, 15, 'forums only need COMMUNITY');
+  assert.ok(posted(s, '🎫・tickets').length === 1, 'posts still go out');
+});
+
+test('adopted channels keep foreign overwrites, merged; the plan names them', async () => {
+  const fake = oldServer();
+  const { s } = fake;
+  const faq = s.channels.find((c) => c.id === '403');
+  faq.permission_overwrites = [
+    { id: GUILD, type: 0, allow: '0', deny: String(P.VIEW_CHANNEL) },
+    { id: '203', type: 0, allow: String(P.SEND_MESSAGES), deny: '0' },
+    { id: '777', type: 1, allow: String(P.VIEW_CHANNEL), deny: '0' },
+  ];
+  const run = await harness(fake, tmp());
+  const plan = await run('--redesign');
+  assert.match(plan, /Kanal #faq → ❓・faq übernehmen\s+\(.*bleiben: Rechte für Rolle „Member", Mitglied 777\)/);
+  await run('--redesign', '--apply');
+  const ow = (id) => faq.permission_overwrites.find((o) => o.id === id);
+  assert.deepEqual([ow('203').allow, ow('777').allow], [String(P.SEND_MESSAGES), String(P.VIEW_CHANNEL)], 'foreign overwrites kept');
+  assert.ok(BigInt(ow(GUILD).allow) & P.VIEW_CHANNEL, '@everyone replaced by the proposal');
+  assert.ok(ow('bot'));
 });
 
 test('a journal from another guild aborts', async () => {

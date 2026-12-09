@@ -1,5 +1,6 @@
 // applied.json: what this tool created or changed on the server, written after every
 // successful step so an interrupted run can be inspected, continued and rolled back.
+// It lives in the state directory outside the repository (setup.mjs statePaths()).
 import { readFile, writeFile, rename } from 'node:fs/promises';
 
 export function emptyJournal(guildId) {
@@ -16,7 +17,8 @@ export function emptyJournal(guildId) {
     posts: {},      // key -> { channelId, messageIds: [], pinned: id|null }   (text posts, before the redesign)
     // Redesign (--redesign):
     roles: {},      // key -> { id, created, old: { color, hoist } | null }
-    channels: {},   // key or "cat:NAME" -> { id, created, old: { name, type, topic, parent_id, position, permission_overwrites } | null }
+    channels: {},   // key or "cat:NAME" -> { id, created, done, old: { name, type, topic, parent_id, position, permission_overwrites } | null }
+                    //   done: the channel is as proposed; --delete-old runs only when every one is done
     embeds: {},     // post key -> { channelId, messageIds: [], pinned: id|null }
     deleted: [],    // { id, name, type, backup, at }  deleted with --delete-old; not restorable by --rollback
   };

@@ -72,10 +72,12 @@ export function overwritesFor(access, ids, botPerms = null) {
   for (const a of AUDIENCES) {
     if (!(a in access)) continue;
     const level = access[a];
+    // Hidden needs a deny only where @everyone could otherwise see it.
+    const needed = level !== null || a === 'everyone' || access.everyone !== null;
+    if (!needed) continue;
     if (!ids[a]) throw new Error(`Rolle ${AUD_LABEL[a]} fehlt, Rechte lassen sich nicht setzen`);
     if (level === null) {
-      // Hidden: only needs a deny where @everyone could otherwise see it.
-      if (a === 'everyone' || access.everyone !== null) add(ids[a], 0, 0n, P.VIEW_CHANNEL);
+      add(ids[a], 0, 0n, P.VIEW_CHANNEL);
     } else if (a === 'everyone') {
       add(ids[a], 0, ACCESS[level].allow, ACCESS[level].deny);
     } else {
@@ -104,15 +106,44 @@ export function normalizeOverwrites(list) {
 }
 export const sameOverwrites = (a, b) => JSON.stringify(normalizeOverwrites(a)) === JSON.stringify(normalizeOverwrites(b));
 
+// An adopted channel keeps the overwrites of roles and members the structure does not manage
+// (managedIds: @everyone, Kunde, Team, Admin, the bot). Those are replaced; the rest is merged in.
+export function mergeOverwrites(existing, ours, managedIds) {
+  const managed = new Set(managedIds.filter(Boolean).map(String));
+  const foreign = normalizeOverwrites(existing).filter((o) => !managed.has(o.id));
+  return { overwrites: normalizeOverwrites([...ours, ...foreign]), foreign };
+}
+
 // --- matching existing channels to the new structure --------------------------------
 
-// "📣・Ankündigungen" -> "ankuendigungen". Drops a leading emoji/symbol prefix and separators.
+// "📣・Ankündigungen" -> "ankuendigungen". A separator cuts only a prefix without letters
+// (an emoji, a symbol, a number such as "01・"): "alt | regeln" stays "alt-regeln" and never
+// matches #regeln. Every other run of non-letters becomes a single "-".
+const SEPARATORS = /[・|┃︱»›▸·│]/u;
 export function plainName(name) {
   let n = (name ?? '').toLowerCase().normalize('NFC');
-  const sep = n.search(/[・|┃︱»›▸]/u);
-  if (sep >= 0) n = n.slice(sep + 1);
+  const sep = n.search(SEPARATORS);
+  if (sep >= 0 && !/\p{L}/u.test(n.slice(0, sep))) n = n.slice(sep + 1);
   n = n.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
-  return n.replace(/^[^a-z0-9]+/, '').replace(/[^a-z0-9]+$/, '').replace(/[\s_]+/g, '-');
+  return n.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+// Channels Discord itself points at. They are never deleted, and never adopted into a channel
+// that @everyone cannot see.
+export function specialChannels(guild = {}) {
+  return new Map([
+    [guild.rules_channel_id, 'Regelkanal der Community'],
+    [guild.public_updates_channel_id, 'Community-Updates-Kanal'],
+    [guild.system_channel_id, 'Systemnachrichten-Kanal'],
+    [guild.safety_alerts_channel_id, 'Sicherheitswarnungen-Kanal'],
+    [guild.afk_channel_id, 'AFK-Kanal'],
+  ].filter(([id]) => id));
+}
+
+// All non-empty values of a [vars] entry in worker/wrangler.toml (staging and prod).
+export function wranglerValues(text, name) {
+  const re = new RegExp(`^\\s*${name}\\s*=\\s*"([^"]*)"`, 'gm');
+  return [...new Set([...(text ?? '').matchAll(re)].map((m) => m[1]).filter(Boolean))];
 }
 
 const ALIASES = {
@@ -134,22 +165,32 @@ const ENV_IDS = { faq: 'FAQ_CHANNEL_ID', regeln: 'RULES_CHANNEL_ID', fehlercodes
 
 export const STRUCTURE_CHANNELS = STRUCTURE.flatMap((cat, ci) => cat.channels.map((ch, i) => ({ ...ch, category: cat.name, catIndex: ci, position: i })));
 
-// Target Discord type; announcement and forum channels need the COMMUNITY feature.
-export function targetType(ch, community) {
+// Old ticket channels often carry the word in a longer name ("support-tickets"), as the
+// setup before the redesign matched them.
+const PATTERNS = { tickets: /ticket/ };
+
+// Target Discord type: announcement channels need the NEWS feature, forums COMMUNITY.
+export function targetType(ch, { community = false, news = false } = {}) {
   const t = CH_TYPE[ch.type];
-  return !community && (t === 5 || t === 15) ? 0 : t;
+  if (t === 5 && !news) return 0;
+  if (t === 15 && !community) return 0;
+  return t;
 }
 // Text and announcement channels convert into each other; nothing else does.
 const compatible = (have, want) => have === want || ([0, 5].includes(have) && [0, 5].includes(want));
 
 // Picks an existing channel for every structure channel and category. Order: journal ID, ID from
-// the environment, name (with aliases), then Discord's own rules / community-updates channel.
-// Never guesses between two candidates; every existing channel is used at most once.
-export function matchStructure(channels, { journal = {}, env = {}, guild = {}, community = false } = {}) {
+// the environment, name, aliases, name pattern, then Discord's own rules channel.
+// Never guesses between two candidates: those land in `ambiguous` and are never deleted.
+// Every existing channel is used at most once; Discord's own channels (specialChannels) are
+// never adopted into a channel hidden from @everyone.
+export function matchStructure(channels, { journal = {}, env = {}, guild = {}, community = false, news = false } = {}) {
   const used = new Set();
   const byKey = {};
   const cats = {};
   const notes = [];
+  const ambiguous = new Map();
+  const special = specialChannels(guild);
   const byId = new Map(channels.map((c) => [c.id, c]));
   const take = (c) => { used.add(c.id); return c; };
   const free = (c) => c && !used.has(c.id);
@@ -163,8 +204,9 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
 
   const pending = [];
   for (const ch of STRUCTURE_CHANNELS) {
-    const want = targetType(ch, community);
-    const ok = (c) => free(c) && c.type !== 4 && compatible(c.type, want);
+    const want = targetType(ch, { community, news });
+    const hidden = ch.access.everyone === null;
+    const ok = (c) => free(c) && c.type !== 4 && compatible(c.type, want) && !(hidden && special.has(c.id));
     const j = byId.get(journal.channels?.[ch.key]?.id);
     if (ok(j)) { byKey[ch.key] = take(j); continue; }
     const envId = ENV_IDS[ch.key] && env[ENV_IDS[ch.key]];
@@ -176,51 +218,62 @@ export function matchStructure(channels, { journal = {}, env = {}, guild = {}, c
     if (ch.key === 'changelog' && ok(byId.get(RELEASE_CHANNEL_ID))) { byKey[ch.key] = take(byId.get(RELEASE_CHANNEL_ID)); continue; }
     pending.push({ ch, want, ok });
   }
-  // The proposal's own name first, aliases only when no channel has it.
-  for (const pass of ['name', 'alias']) {
+  // The proposal's own name first, aliases only when no channel has it, a name pattern last.
+  const candidates = {
+    name: (ch, c) => [ch.key, plainName(ch.name)].includes(plainName(c.name)),
+    alias: (ch, c) => (ALIASES[ch.key] ?? []).includes(plainName(c.name)),
+    pattern: (ch, c) => !!PATTERNS[ch.key]?.test(plainName(c.name)),
+  };
+  for (const pass of Object.keys(candidates)) {
     for (const { ch, ok } of pending) {
       if (byKey[ch.key] !== undefined) continue;
-      const names = new Set(pass === 'name' ? [ch.key, plainName(ch.name)] : ALIASES[ch.key] ?? []);
-      const hits = channels.filter((c) => ok(c) && names.has(plainName(c.name)));
+      const hits = channels.filter((c) => ok(c) && candidates[pass](ch, c));
       if (hits.length === 1) byKey[ch.key] = take(hits[0]);
       else if (hits.length > 1) {
         byKey[ch.key] = null;
-        notes.push(`${ch.name}: mehrere Kandidaten (${hits.map((h) => '#' + h.name).join(', ')}), lege neu an; ID per Umgebung setzen, um einen zu übernehmen`);
+        for (const h of hits) ambiguous.set(h.id, ch.name);
+        notes.push(`${ch.name}: mehrere Kandidaten (${hits.map((h) => '#' + h.name).join(', ')}), lege neu an; keiner davon wird gelöscht. `
+          + 'Einen übernehmen: seine ID per Umgebung setzen (siehe README)');
       }
     }
   }
   for (const { ch } of pending) byKey[ch.key] ??= null;
-  // Channels Discord requires for a community server move into the matching new channel.
-  const required = [['regeln', guild.rules_channel_id, 'der Regelkanal der Community'], ['log', guild.public_updates_channel_id, 'der Community-Updates-Kanal']];
-  for (const [key, id, what] of required) {
-    const c = byId.get(id);
-    const want = targetType(STRUCTURE_CHANNELS.find((x) => x.key === key), community);
-    if (!byKey[key] && free(c) && c.type !== 4 && compatible(c.type, want)) {
-      byKey[key] = take(c);
-      notes.push(`#${c.name} ist ${what} und wird zu ${STRUCTURE_CHANNELS.find((x) => x.key === key).name}`);
-    }
+  // The community rules channel moves into #regeln (visible to @everyone, as Discord needs it).
+  const rules = byId.get(guild.rules_channel_id);
+  const regeln = pending.find((p) => p.ch.key === 'regeln');
+  if (regeln && !byKey.regeln && regeln.ok(rules)) {
+    byKey.regeln = take(rules);
+    notes.push(`#${rules.name} ist der Regelkanal der Community und wird zu ${regeln.ch.name}`);
   }
-  return { byKey, cats, used, notes };
+  for (const id of used) ambiguous.delete(id);
+  return { byKey, cats, used, notes, ambiguous };
 }
 
 // Existing channels and categories that are not part of the new structure, split into what
 // --delete-old removes and what always stays (with the reason).
-export function planOld(channels, match, { guild = {}, keep = [] } = {}) {
-  const required = new Map([
-    [guild.rules_channel_id, 'Regelkanal der Community'],
-    [guild.public_updates_channel_id, 'Community-Updates-Kanal'],
-    [guild.system_channel_id, 'Systemnachrichten-Kanal'],
-    [guild.safety_alerts_channel_id, 'Sicherheitswarnungen-Kanal'],
-  ].filter(([id]) => id));
-  const keepSet = new Set(keep.map((k) => k.toLowerCase()));
-  const kept = (c) => keepSet.has(c.id) || keepSet.has(c.name.toLowerCase()) || keepSet.has(plainName(c.name));
+//   protect:  Map id -> reason, channels that must stay (worker's ticket channel, onboarding, ...)
+//   threads:  Map parent id -> number of active threads, or null when they could not be read
+//   force:    names or IDs from --force-delete; only overrides active threads
+export function planOld(channels, match, { guild = {}, keep = [], force = [], protect = new Map(), threads = new Map() } = {}) {
+  const required = new Map([...specialChannels(guild)].map(([id, why]) => [id, `${why}, von Discord benötigt`]));
+  for (const [id, why] of protect) if (!required.has(id)) required.set(id, why);
+  const set = (list) => new Set(list.map((k) => k.toLowerCase()));
+  const named = (s) => (c) => s.has(c.id) || s.has(c.name.toLowerCase()) || s.has(plainName(c.name));
+  const kept = named(set(keep));
+  const forced = named(set(force));
   const remove = [];
   const stay = [];
   const rest = channels.filter((c) => !match.used.has(c.id));
   for (const c of rest.filter((x) => x.type !== 4)) {
-    if (required.has(c.id)) stay.push({ ch: c, why: `${required.get(c.id)}, von Discord benötigt` });
+    const active = threads?.get(c.id) ?? 0;
+    if (required.has(c.id)) stay.push({ ch: c, why: required.get(c.id) });
+    else if (match.ambiguous?.has(c.id)) stay.push({ ch: c, why: `einer von mehreren Kandidaten für ${match.ambiguous.get(c.id)}, wird nie gelöscht` });
     else if (kept(c)) stay.push({ ch: c, why: '--keep' });
-    else remove.push(c);
+    else if (threads === null && [0, 5, 15, 16].includes(c.type) && !forced(c)) {
+      stay.push({ ch: c, why: `aktive Threads nicht lesbar; löschen nur mit --force-delete ${c.name}` });
+    } else if (active && !forced(c)) {
+      stay.push({ ch: c, why: `${active} aktive(r) Thread(s); löschen nur mit --force-delete ${c.name}` });
+    } else remove.push(c);
   }
   const staying = new Set(stay.map((s) => s.ch.id));
   for (const c of rest.filter((x) => x.type === 4)) {
