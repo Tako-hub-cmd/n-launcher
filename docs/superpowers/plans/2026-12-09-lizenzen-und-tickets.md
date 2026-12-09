@@ -383,9 +383,9 @@
 
 ### Task 9: Rollout auf Staging
 
-Ausführen erst, wenn Aufgaben 1–8 auf `master` sind.
+Schritt 1 **vor** dem Merge nach `master`; die Schritte 2–5 erst, wenn Aufgaben 1–8 auf `master` sind.
 
-- [ ] **Schritt 1: Schema anwenden.** Die neuen `CREATE … IF NOT EXISTS` aus `worker/schema.sql` auf D1 `n-launcher-staging` ausführen (Cloudflare-Connector `d1_database_query` oder `npm run db:migrate:staging`). Prüfen: `SELECT name FROM sqlite_master` listet die vier neuen Tabellen. **Nicht** auf Produktion (Verkauf erst mit Produktion; dort beim Produktiv-Rollout).
+- [ ] **Schritt 1: Schema anwenden, vor dem Merge, auf beiden Datenbanken.** Der Push auf `master` deployt beide Worker (`n-launcher-api-staging` und `n-launcher-api-prod`), und `/session/validate` liest ab dann `licences`; fehlt die Tabelle, endet jeder Login mit 500. Darum in `worker/` `npm run db:migrate:staging` und `npm run db:migrate:prod` ausführen (beide wenden `schema.sql` remote an). Das Schema ist additiv (`IF NOT EXISTS`, nur neue Tabellen und Indizes) und für den bisherigen Code harmlos. Prüfen: `SELECT name FROM sqlite_master WHERE type = 'table'` listet in beiden Datenbanken die vier neuen Tabellen. Verkauf bleibt trotzdem auf Staging, bis Produktion eingerichtet ist (Vars leer → keine Befehle, keine Tickets).
 - [ ] **Schritt 2: Deploy prüfen.**
   - Der Push auf `master` baut den Worker.
   - Danach `GET /health` → 200.

@@ -2,8 +2,10 @@
 --   wrangler d1 execute n-launcher-staging --remote --file schema.sql
 --   wrangler d1 execute n-launcher-prod    --remote --file schema.sql --env prod
 -- Applied to both databases on 2026-12-09 (users, sessions, invites, audit_log). The licence and ticket
--- tables at the end are new and get applied at rollout (task 9). Every statement is IF NOT EXISTS,
--- re-running is safe.
+-- tables at the end are new: apply this file to BOTH databases (npm run db:migrate:staging and
+-- db:migrate:prod) BEFORE merging them to master. Every push to master deploys both Workers, and
+-- /session/validate reads `licences`; without it every login fails with 500. Every statement is
+-- IF NOT EXISTS and only adds tables and indexes, so it is harmless for older code and re-running is safe.
 --
 -- D1: PRAGMA foreign_keys applies to the migration connection only.
 -- Runtime Workers must set it explicitly per connection when doing cascading deletes.
