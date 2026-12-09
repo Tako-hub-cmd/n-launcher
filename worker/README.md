@@ -36,15 +36,19 @@ sind, antwortet `/interactions` mit 401 und Tickets melden „Tickets sind noch 
    (den Token nirgendwo sonst einfügen). Dann `node worker/scripts/register-commands.mjs --ids-only`
    ausführen. Das Skript gibt `verify_key`, die ID von `#tickets` und die ID der Rolle „Team“ aus.
    Eintragen in `wrangler.toml` (`[vars]` und `[env.prod.vars]`, gleiche Werte):
-   `DISCORD_PUBLIC_KEY` = `verify_key`, `TICKET_CHANNEL_ID`, `TEAM_ROLE_ID`. Alle drei sind öffentlich.
-2. **Befehle registrieren.** `node worker/scripts/register-commands.mjs`
+   `DISCORD_PUBLIC_KEY` = `verify_key`, `TICKET_CHANNEL_ID`, `TEAM_ROLE_ID`. Alle drei sind öffentlich;
+   `--ids-only` liefert für Staging und Produktion dieselben Werte (ein Server, eine App).
+2. **Deployen.** Die gefüllte `wrangler.toml` committen und nach `master` pushen. Warten, bis der
+   Workers Build grün ist (Staging). Für Produktion sicherstellen, dass auch der Build des Prod-Workers
+   (`npx wrangler deploy --env prod`) durchgelaufen ist. Nicht lokal mit `wrangler deploy` deployen.
+3. **Befehle registrieren.** `node worker/scripts/register-commands.mjs`
    (Produktion: `node worker/scripts/register-commands.mjs --env prod`).
-3. **Interactions Endpoint URL.** Developer Portal → General Information → Interactions Endpoint URL
+4. **Interactions Endpoint URL.** Developer Portal → General Information → Interactions Endpoint URL
    = `https://<worker-host>/interactions` → Speichern. Discord prüft die URL mit einem PING; der Worker
-   muss dafür bereits mit gesetztem `DISCORD_PUBLIC_KEY` deployt sein.
-4. **Befehle freigeben.** Servereinstellungen → Integrationen → die App → `key` und `lizenz` für die
+   muss dafür bereits mit gesetztem `DISCORD_PUBLIC_KEY` deployt sein (Schritt 2).
+5. **Befehle freigeben.** Servereinstellungen → Integrationen → die App → `key` und `lizenz` für die
    Admin-Rolle erlauben. Die Befehle sind per `default_member_permissions: "0"` standardmäßig versteckt.
-5. **Bot-Rechte in #tickets.** Private Threads erstellen, Nachrichten in Threads senden, Threads
+6. **Bot-Rechte in #tickets.** Private Threads erstellen, Nachrichten in Threads senden, Threads
    verwalten. Damit die Erwähnungen der Rollen Team und Admin die Mitglieder wirklich in den privaten
    Thread holen, entweder beide Rollen erwähnbar machen oder dem Bot „@everyone, @here und alle Rollen
    erwähnen“ geben.
