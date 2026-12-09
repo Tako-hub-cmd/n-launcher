@@ -39,8 +39,9 @@ export function nLogo({ x, y, size, fill = C.accent, stroke = 'none', sw = 0, op
     + PIECES.map((d) => `<path d="${d}" ${paint}/>`).join('') + '</g>';
 }
 
-// The mark's own cut, continued past both blade tips as a thin red line.
-export function cutExtension({ x, y, size, up, down, sw = 2, opacity = 1 }) {
+// The mark's own cut, continued past both blade tips as a thin red line. Stroke scales
+// with the mark (1.2 % of its height, at least 3 px) so it survives downscaling.
+export function cutExtension({ x, y, size, up, down, sw = Math.max(3, size * 0.012), opacity = 1 }) {
   const s = size / N_BOX.h;
   const map = (px, py) => [x + (px - N_BOX.x) * s, y + (py - N_BOX.y) * s];
   const [ax, ay] = map(CUT.x1, CUT.y1);

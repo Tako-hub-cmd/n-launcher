@@ -3,6 +3,22 @@
 Bauen: `node discord/assets/build.mjs` (aus dem Repo-Root, rendert über den installierten Edge).
 Ausgabe: `export/` – PNGs zum Hochladen, `export/svg/` die Quellen, `export/preview/` Kontrollbilder.
 
+Sichtbare Bereiche (`SAFE` in `src/scenes.mjs`): Der Build misst Marke, Wasserzeichen und Schriftzug im gerenderten
+Bild und bricht mit `E_SAFE_AREA` ab, wenn eins davon den Bereich verlässt, den Discord zeigt, oder zwei sich überlappen.
+
+| Ziel | sichtbar | Grund |
+|---|---|---|
+| Icon | Kreis r 252 um die Mitte | Discord rundet das Icon |
+| Banner | x 16–944, y 150–390 | angezeigt als breiter Streifen, oben und unten beschnitten |
+| Einladungs-Hintergrund | x ≥ 700 | links liegen Server-Icon, Name und „Du wurdest eingeladen" |
+
+- `preview/display.png` zeigt jedes Bild in Anzeigegröße und Beschnitt: Icon 32/48 px, Banner 960×240, Einladung 640×360 mit Textspalte und 640×200.
+  `preview/preview.png` zeigt Emojis und Kanalliste.
+- Die Schnittlinie skaliert mit der Marke (1,2 % ihrer Höhe, mindestens 3 px). Beim Icon ist sie auf 32 px Anzeige
+  ausgelegt (8 px im Original) und läuft absichtlich bis an den Bildrand, der Kreis beendet sie; auf Banner und Splash endet sie frei im Bild.
+- Ein PNG, dessen Pixel sich um höchstens 2 Stufen vom vorhandenen unterscheiden, wird nicht neu geschrieben. Edge rendert nicht bitgleich,
+  so entstehen keine Scheinänderungen, die das Setup-Skript neu hochladen würde.
+
 ## Stil
 
 | Token | Wert | Einsatz |

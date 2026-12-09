@@ -10,39 +10,56 @@ const place = (cx, cy, width) => {
   return { x: cx - width / 2, y: cy - size / 2, size };
 };
 
+// Areas Discord leaves visible. The build measures every [data-safe] element in the
+// rendered image and fails with E_SAFE_AREA when one leaves its area or two collide.
+//  icon:   shown as a circle down to 32 px.
+//  banner: shown as a wide strip, roughly the middle band y 150-390.
+//  splash: the invite page puts server icon, name and member count over the left column.
+export const SAFE = {
+  icon:   { circle: { cx: 256, cy: 256, r: 252 }, check: ['mark'] },
+  banner: { rect: [16, 150, 944, 390], check: ['mark', 'watermark', 'text'], apart: [['mark', 'text'], ['watermark', 'text'], ['mark', 'watermark']] },
+  splash: { rect: [700, 40, 1880, 1040], check: ['mark', 'watermark', 'text'], apart: [['mark', 'watermark'], ['text', 'watermark']] },
+};
+
+export const ICON_LINE = Math.max(3, (512 / 32) * 0.5);
+
+const safe = (key, inner) => `<g data-safe="${key}">${inner}</g>`;
+
 export function serverIcon() {
   const W = 512, at = place(256, 262, 350);
   return svg(W, W,
     `<rect width="${W}" height="${W}" fill="${C.bg}"/>`
     + starfield({ w: W, h: W, count: 150, seed: SKY_SEED, maxR: 1.6, avoid: { x: 256, y: 256, r: 150 } })
     + glow({ id: 'g', cx: 256, cy: 262, r: 235, strength: 0.42 })
-    + cutExtension({ ...at, up: 200, down: 200 })
-    + nLogo(at));
+    // On the icon the extension runs to the image edge on purpose; the circle crop ends it.
+    // Stroke sized for the smallest display (32 px): half a pixel there = 8 px here.
+    + cutExtension({ ...at, up: 200, down: 200, sw: ICON_LINE })
+    + safe('mark', nLogo(at)));
 }
 
 export function banner() {
-  const W = 960, H = 540, at = place(250, H / 2, 350);
+  const W = 960, H = 540, at = place(240, 270, 320), wm = 80;
   return svg(W, H,
     `<rect width="${W}" height="${H}" fill="${C.bg}"/>`
-    + starfield({ w: W, h: H, count: 280, seed: SKY_SEED, maxR: 1.5, avoid: { x: 250, y: 270, r: 170 } })
-    + glow({ id: 'g', cx: 250, cy: H / 2 + 6, r: 270, strength: 0.4 })
-    + nLogo({ x: W - 236, y: H - 152, size: 170, fill: 'none', stroke: C.line, sw: 2, opacity: 0.1 })
+    + starfield({ w: W, h: H, count: 280, seed: SKY_SEED, maxR: 1.5, avoid: { x: 240, y: 270, r: 160 } })
+    + glow({ id: 'g', cx: 240, cy: 276, r: 250, strength: 0.4 })
+    + safe('watermark', nLogo({ x: 940 - wm * N_ASPECT, y: 384 - wm, size: wm, fill: 'none', stroke: C.line, sw: 1.5, opacity: 0.16 }))
     + cutExtension({ ...at, up: 400, down: 400 })
-    + nLogo(at)
-    + `<text x="700" y="${H / 2 + 38}" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="104" letter-spacing="12" fill="${C.line}">NEXUS</text>`);
+    + safe('mark', nLogo(at))
+    + `<text data-safe="text" x="680" y="296" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="100" letter-spacing="12" fill="${C.line}">NEXUS</text>`);
 }
 
 export function splash() {
-  const W = 1920, H = 1080, cx = 420, cy = H / 2, at = place(cx, cy - 20, 380);
-  // Invite card sits in the centre of this image, so the composition lives at the edges.
+  const W = 1920, H = 1080, cx = 1050, cy = 500, at = place(cx, cy, 380), wm = 240;
+  // Left column belongs to the invite text block; the composition sits right of it.
   return svg(W, H,
     `<rect width="${W}" height="${H}" fill="${C.bg}"/>`
-    + starfield({ w: W, h: H, count: 380, seed: SKY_SEED, maxR: 1.3, avoid: { x: cx, y: cy, r: 200 } })
+    + starfield({ w: W, h: H, count: 380, seed: SKY_SEED, maxR: 1.3, avoid: { x: cx, y: cy, r: 210 } })
     + glow({ id: 'g', cx, cy: cy + 8, r: 330, strength: 0.32 })
-    + nLogo({ x: W - 520, y: H - 330, size: 360, fill: 'none', stroke: C.line, sw: 2, opacity: 0.06 })
+    + safe('watermark', nLogo({ x: 1876 - wm * N_ASPECT, y: 1036 - wm, size: wm, fill: 'none', stroke: C.line, sw: 2, opacity: 0.07 }))
     + cutExtension({ ...at, up: 160, down: 160, opacity: 0.7 })
-    + nLogo(at)
-    + `<text x="${cx}" y="${cy + at.size / 2 + 90}" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="34" letter-spacing="16" fill="${C.muted}">NEXUS</text>`);
+    + safe('mark', nLogo(at))
+    + `<text data-safe="text" x="${cx}" y="${cy + at.size / 2 + 90}" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="34" letter-spacing="16" fill="${C.muted}">NEXUS</text>`);
 }
 
 // Role icons and emojis: the glyph grid scaled to the output size.
