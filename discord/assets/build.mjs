@@ -5,14 +5,16 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { makeGlyphs, EMOJI } from './src/glyphs.mjs';
-import { serverIcon, banner, splash, gridIcon, stickers, SAFE } from './src/scenes.mjs';
+import { makeGlyphs, makeEmblems, EMOJI, EMBLEMS, LOGO_EMOJI } from './src/glyphs.mjs';
+import { serverIcon, banner, splash, gridIcon, stickers, logoEmoji, footerIcon, thumbnail, postHeader, HEADERS, SAFE } from './src/scenes.mjs';
 import { checkSafeArea } from './src/safearea.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const OUT = join(ROOT, 'export');
 
-const LIMITS = { emoji: 256 * 1024, role: 256 * 1024, sticker: 512 * 1024 };
+// Discord: emoji and role icon 256 KB, sticker 512 KB. Brand images and post headers are
+// message attachments (limit far higher); 512 KB keeps posts light.
+const LIMITS = { emoji: 256 * 1024, role: 256 * 1024, sticker: 512 * 1024, brand: 512 * 1024 };
 
 const jobs = [];
 const add = (rel, w, h, markup, limit, safe) => jobs.push({ rel, w, h, markup, limit, safe });
@@ -23,8 +25,15 @@ add('server/splash.png', 1920, 1080, splash(), null, SAFE.splash);
 
 const g = makeGlyphs(2);
 for (const name of EMOJI) add(`emoji/nx_${name}.png`, 128, 128, gridIcon(128, g[name]), LIMITS.emoji);
-for (const role of ['admin', 'team', 'tester']) add(`roles/role_${role}.png`, 64, 64, gridIcon(64, g[`role_${role}`]), LIMITS.role);
+add(`emoji/nx_${LOGO_EMOJI}.png`, 128, 128, logoEmoji(128), LIMITS.emoji);
+// Role emblems (redesign): filled silhouettes at 128 px, Discord's minimum is 64.
+const em = makeEmblems();
+for (const role of EMBLEMS) add(`roles/role_${role}.png`, 128, 128, gridIcon(128, em[role]), LIMITS.role);
 for (const [name, markup] of Object.entries(stickers())) add(`stickers/${name}.png`, 320, 320, markup, LIMITS.sticker);
+// Embed pieces (redesign): footer icon, thumbnail, one header per pinned post.
+add('brand/footer.png', 128, 128, footerIcon(128), LIMITS.brand);
+add('brand/thumb.png', 256, 256, thumbnail(256), LIMITS.brand);
+for (const [key, title] of Object.entries(HEADERS)) add(`headers/${key}.png`, 1200, 300, postHeader(title), LIMITS.brand, SAFE.header);
 
 const browser = await chromium.launch({ channel: 'msedge' });
 const page = await browser.newPage({ deviceScaleFactor: 1 });
@@ -99,7 +108,7 @@ if (failed) { console.error('Build abgebrochen: Grenzen oder sichtbare Bereiche 
 // mock FAQ list and channel list to judge rhythm at real size.
 const emo = (n, px) => `<img src="../emoji/nx_${n}.png" width="${px}" height="${px}" style="vertical-align:-5px">`;
 const row = (bg, px) => `<div style="background:${bg};padding:10px 14px;display:flex;gap:10px;align-items:center">`
-  + EMOJI.map((n) => emo(n, px)).join('') + '</div>';
+  + [...EMOJI, LOGO_EMOJI].map((n) => emo(n, px)).join('') + '</div>';
 const faq = ['Wie löse ich meinen Schlüssel ein?', 'Was bedeutet E_HWID_MISMATCH?', 'Firmware passt nicht – was tun?', 'Wo finde ich das Log?'];
 const previewHtml = `<!doctype html><html><body style="margin:0;background:#1E1F22;font:15px 'Segoe UI',sans-serif;color:#DBDEE1;width:900px">
 ${row('#313338', 24)}${row('#1E1F22', 24)}${row('#313338', 22)}${row('#FFFFFF', 24)}
@@ -117,7 +126,7 @@ ${row('#313338', 24)}${row('#1E1F22', 24)}${row('#313338', 22)}${row('#FFFFFF', 
 <div style="display:flex;gap:16px;padding:14px;background:#313338;align-items:center">
  <img src="../server/icon.png" width="48" height="48" style="border-radius:50%">
  <div style="width:240px;height:60px;overflow:hidden"><img src="../server/banner.png" width="240" style="margin-top:-37.5px"></div>
- ${['admin', 'team', 'tester'].map((r) => `<span><img src="../roles/role_${r}.png" width="18" style="vertical-align:-4px"> ${r}</span>`).join('')}
+ ${EMBLEMS.map((r) => `<span><img src="../roles/role_${r}.png" width="18" style="vertical-align:-4px"> ${r}</span>`).join('')}
 </div></body></html>`;
 
 // Display preview: each server image at the size and crop Discord actually shows.

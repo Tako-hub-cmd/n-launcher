@@ -1,5 +1,6 @@
 // applied.json: what this tool created or changed on the server, written after every
-// successful step so an interrupted run can be inspected and rolled back.
+// successful step so an interrupted run can be inspected, continued and rolled back.
+// It lives in the state directory outside the repository (setup.mjs statePaths()).
 import { readFile, writeFile, rename } from 'node:fs/promises';
 
 export function emptyJournal(guildId) {
@@ -13,13 +14,21 @@ export function emptyJournal(guildId) {
     stickers: {},   // name -> id
     roleIcons: {},  // roleId -> { name, oldHash, oldUnicode, backup: path|null }
     topics: {},     // channelId -> { name, old }
-    posts: {},      // key -> { channelId, messageIds: [], pinned: id|null }
+    posts: {},      // key -> { channelId, messageIds: [], pinned: id|null }   (text posts, before the redesign)
+    // Redesign (--redesign):
+    roles: {},      // key -> { id, created, old: { color, hoist } | null }
+    channels: {},   // key or "cat:NAME" -> { id, created, done, old: { name, type, topic, parent_id, position, permission_overwrites } | null }
+                    //   done: the channel is as proposed; --delete-old runs only when every one is done
+    embeds: {},     // post key -> { channelId, messageIds: [], pinned: id|null }
+    deleted: [],    // { id, name, type, backup, at }  deleted with --delete-old; not restorable by --rollback
   };
 }
 
+// Older journals lack the redesign sections; they are added empty.
 export async function loadJournal(file) {
   try {
-    return JSON.parse(await readFile(file, 'utf8'));
+    const j = JSON.parse(await readFile(file, 'utf8'));
+    return { ...emptyJournal(j.guild), ...j };
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;
@@ -32,6 +41,8 @@ export async function saveJournal(file, journal) {
   await rename(`${file}.tmp`, file);
 }
 
+// `deleted` does not count: deleted channels cannot be rolled back, only looked up.
 export function journalIsEmpty(j) {
-  return ['images', 'emojis', 'stickers', 'roleIcons', 'topics', 'posts'].every((k) => !Object.keys(j[k]).length);
+  return ['images', 'emojis', 'stickers', 'roleIcons', 'topics', 'posts', 'roles', 'channels', 'embeds']
+    .every((k) => !Object.keys(j[k] ?? {}).length);
 }

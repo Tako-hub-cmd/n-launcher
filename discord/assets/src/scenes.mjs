@@ -17,7 +17,9 @@ const place = (cx, cy, width) => {
 //  splash: the invite page puts server icon, name and member count over the left column.
 export const SAFE = {
   icon:   { circle: { cx: 256, cy: 256, r: 252 }, check: ['mark'] },
-  banner: { rect: [16, 150, 944, 390], check: ['mark', 'watermark', 'text'], apart: [['mark', 'text'], ['watermark', 'text'], ['mark', 'watermark']] },
+  banner: { rect: [16, 150, 944, 390], check: ['mark', 'watermark', 'text', 'sub'], apart: [['mark', 'text'], ['watermark', 'text'], ['mark', 'watermark'], ['sub', 'watermark'], ['sub', 'text'], ['sub', 'mark']] },
+  // Post headers are attachments shown above the embed at up to ~520 px; keep 24 px margin.
+  header: { rect: [24, 24, 1176, 276], check: ['mark', 'text', 'kicker'], apart: [['mark', 'text'], ['mark', 'kicker'], ['kicker', 'text']] },
   splash: { rect: [700, 40, 1880, 1040], check: ['mark', 'watermark', 'text'], apart: [['mark', 'watermark'], ['text', 'watermark']] },
 };
 
@@ -46,7 +48,10 @@ export function banner() {
     + safe('watermark', nLogo({ x: 940 - wm * N_ASPECT, y: 384 - wm, size: wm, fill: 'none', stroke: C.line, sw: 1.5, opacity: 0.16 }))
     + cutExtension({ ...at, up: 400, down: 400 })
     + safe('mark', nLogo(at))
-    + `<text data-safe="text" x="680" y="296" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="100" letter-spacing="12" fill="${C.line}">NEXUS</text>`);
+    + `<text data-safe="text" x="680" y="290" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="100" letter-spacing="12" fill="${C.line}">NEXUS</text>`
+    // Redesign: product line under the wordmark, introduced by a short red rule.
+    + `<rect x="574" y="319" width="34" height="3" rx="1.5" fill="${C.accent}"/>`
+    + `<text data-safe="sub" x="622" y="330" font-family="${FONT}" font-weight="600" font-size="20" letter-spacing="7" fill="${C.muted}">LAUNCHER</text>`);
 }
 
 export function splash() {
@@ -95,3 +100,60 @@ export function stickers() {
     support: plate(motif(g.support), 'SUPPORT'),
   };
 }
+
+// --- redesign 2026-12: brand pieces for embeds ------------------------------------
+
+// The mark as a custom emoji (nx_nexus). No glow: at 22 px it would only blur the edges.
+export function logoEmoji(px = 128) {
+  return svg(px, px, nLogo(place(px / 2, px / 2, px * 0.97)));
+}
+
+// Embed footer icon. Discord shows it as a 20 px circle, so: dark disc, mark, a hint of glow,
+// no stars and no cut line (both vanish below a pixel).
+export function footerIcon(px = 128) {
+  const c = px / 2;
+  return svg(px, px,
+    `<circle cx="${c}" cy="${c}" r="${c}" fill="${C.bg}"/>`
+    + glow({ id: 'fg', cx: c, cy: c, r: c, strength: 0.35 })
+    + nLogo(place(c, c + px * 0.015, px * 0.7)));
+}
+
+// Embed thumbnail (top right, shown at 80 px with rounded corners): the icon as a tile.
+export function thumbnail(px = 256) {
+  const at = place(px / 2, px / 2 + 4, px * 0.66);
+  return svg(px, px,
+    `<defs><clipPath id="tc"><rect width="${px}" height="${px}" rx="${px * 0.16}"/></clipPath></defs>`
+    + `<g clip-path="url(#tc)"><rect width="${px}" height="${px}" fill="${C.bg}"/>`
+    + starfield({ w: px, h: px, count: 40, seed: SKY_SEED, maxR: 1.3, avoid: { x: px / 2, y: px / 2, r: px * 0.36 } })
+    + glow({ id: 'tg', cx: px / 2, cy: px / 2 + 4, r: px * 0.5, strength: 0.4 })
+    + cutExtension({ ...at, up: px * 0.3, down: px * 0.3, sw: 4 })
+    + nLogo(at) + '</g>');
+}
+
+// Post header: sent as an image attachment above each pinned post, 1200x300 (4:1).
+// Same sky, glow and cut as the banner; channel name as the title.
+export function postHeader(title) {
+  const W = 1200, H = 300, at = place(178, 152, 210);
+  return svg(W, H,
+    `<rect width="${W}" height="${H}" fill="${C.bg}"/>`
+    + starfield({ w: W, h: H, count: 170, seed: SKY_SEED, maxR: 1.4, avoid: { x: 178, y: 150, r: 120 } })
+    + glow({ id: 'hg', cx: 178, cy: 156, r: 190, strength: 0.38 })
+    + cutExtension({ ...at, up: 240, down: 120 })
+    + safe('mark', nLogo(at))
+    + `<rect x="372" y="104" width="30" height="3" rx="1.5" fill="${C.accent}"/>`
+    + `<text data-safe="kicker" x="414" y="115" font-family="${FONT}" font-weight="600" font-size="22" letter-spacing="8" fill="${C.muted}">NEXUS</text>`
+    + `<text data-safe="text" x="366" y="200" font-family="${FONT}" font-weight="700" font-size="80" letter-spacing="7" fill="${C.line}">${title}</text>`);
+}
+
+// Headers of the pinned posts, by post key (discord/design/embeds.mjs). Recurring posts
+// (announcements, releases, incidents) carry an author line instead.
+export const HEADERS = {
+  willkommen: 'WILLKOMMEN',
+  regeln: 'REGELN',
+  status: 'STATUS',
+  download: 'DOWNLOAD',
+  changelog: 'CHANGELOG',
+  faq: 'FAQ',
+  fehlercodes: 'FEHLERCODES',
+  tickets: 'TICKETS',
+};

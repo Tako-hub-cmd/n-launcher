@@ -9,6 +9,8 @@ export const EMOJI_NAMES = [
   'ok', 'fail', 'warn', 'info', 'key', 'licence', 'device', 'firmware', 'dma',
   'loader', 'download', 'changelog', 'status', 'faq', 'rules', 'ticket', 'support', 'log',
   'esp', 'aimbot', 'radar', 'chest', 'patch', 'ban', 'unban', 'arrow',
+  // Redesign 2026-12 (discord/design/).
+  'nexus', 'announce', 'cart', 'clock', 'lifetime', 'shield', 'new', 'fix', 'bell', 'lock',
 ].map((n) => `nx_${n}`);
 
 export const STICKERS = [
@@ -23,6 +25,7 @@ export const ROLE_ICONS = [
   { file: 'role_admin',  label: 'Admin',  match: (r) => r.id === ADMIN_ROLE_ID },
   { file: 'role_team',   label: 'Team',   match: (r) => /^team$/i.test(r.name) },
   { file: 'role_tester', label: 'Tester', match: (r) => /tester/i.test(r.name) },
+  { file: 'role_kunde',  label: 'Kunde',  match: (r) => /^kunde$/i.test(r.name) },
 ];
 
 export const IMAGES = [
@@ -43,7 +46,12 @@ export const ASSET_LIMITS = {
   icon:    { min: [512, 512], square: true, maxBytes: 10 * KB * KB },
   banner:  { min: [960, 540], ratio: 16 / 9, maxBytes: 10 * KB * KB },
   splash:  { min: [1920, 1080], ratio: 16 / 9, maxBytes: 10 * KB * KB },
+  // Message attachments of the redesign posts (own limits, far below Discord's upload limit).
+  header:  { exact: [1200, 300], maxBytes: 512 * KB },
+  brand:   { min: [64, 64], square: true, maxBytes: 512 * KB },
 };
+
+export const HEADERS = ['willkommen', 'regeln', 'status', 'download', 'changelog', 'faq', 'fehlercodes', 'tickets'];
 
 export function assetList() {
   return [
@@ -51,6 +59,8 @@ export function assetList() {
     ...EMOJI_NAMES.map((n) => ({ file: `emoji/${n}.png`, kind: 'emoji' })),
     ...STICKERS.map((s) => ({ file: `stickers/${s.file}.png`, kind: 'sticker' })),
     ...ROLE_ICONS.map((r) => ({ file: `roles/${r.file}.png`, kind: 'role' })),
+    ...HEADERS.map((h) => ({ file: `headers/${h}.png`, kind: 'header' })),
+    ...['footer', 'thumb'].map((b) => ({ file: `brand/${b}.png`, kind: 'brand' })),
   ];
 }
 
@@ -270,23 +280,57 @@ export async function createOnce(post, find, { tries = 3 } = {}) {
   }
 }
 
+// Steps of the redesign (--redesign), in the order they run. `delete` only acts with --delete-old,
+// and last: after roles and every structure channel are in place.
+export const REDESIGN_CATEGORIES = ['roles', 'emojis', 'stickers', 'channels', 'images', 'posts', 'delete'];
+const ALL_CATEGORIES = [...new Set([...CATEGORIES, ...REDESIGN_CATEGORIES])];
+const VALUE_FLAGS = ['--only', '--keep', '--force-delete', '--download-url', '--download-file', '--download-version'];
+
 export function parseArgs(argv) {
   const has = (f) => argv.includes(f);
-  const onlyArg = argv.find((a) => a.startsWith('--only'));
+  // "--flag value" or "--flag=value"; a value never starts with "--".
+  const value = (flag) => {
+    const i = argv.findIndex((a) => a === flag || a.startsWith(`${flag}=`));
+    if (i < 0) return undefined;
+    const raw = argv[i].includes('=') ? argv[i].slice(argv[i].indexOf('=') + 1) : argv[i + 1];
+    if (raw === undefined || raw.startsWith('--')) throw new Error(`${flag} braucht einen Wert`);
+    return raw;
+  };
+  const list = (raw) => (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const unknown = argv.filter((a, i) => a.startsWith('--') && !VALUE_FLAGS.includes(a.split('=')[0])
+    && !['--apply', '--rollback', '--force-guild', '--show-content', '--post', '--redesign', '--delete-old'].includes(a)
+    && !(i > 0 && VALUE_FLAGS.includes(argv[i - 1])));
+  if (unknown.length) throw new Error(`Unbekannter Schalter: ${unknown.join(' ')}`);
+
+  const redesign = has('--redesign');
+  const rollback = has('--rollback');
+  const valid = rollback ? ALL_CATEGORIES : redesign ? REDESIGN_CATEGORIES : CATEGORIES;
   let only = null;
-  if (onlyArg) {
-    const raw = onlyArg.includes('=') ? onlyArg.split('=')[1] : argv[argv.indexOf(onlyArg) + 1];
-    only = (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    const bad = only.filter((c) => !CATEGORIES.includes(c));
-    if (!only.length || bad.length) throw new Error(`--only erwartet ${CATEGORIES.join('|')}, bekam „${raw ?? ''}"`);
+  const onlyRaw = value('--only');
+  if (onlyRaw !== undefined) {
+    only = list(onlyRaw);
+    const bad = only.filter((c) => !valid.includes(c));
+    if (!only.length || bad.length) throw new Error(`--only erwartet ${valid.join('|')}, bekam „${onlyRaw}"`);
   }
-  // Posts only on request when setting up; a rollback covers everything unless narrowed.
-  const cats = only ?? CATEGORIES.filter((c) => c !== 'posts' || has('--post') || has('--rollback'));
+  // Legacy mode: posts only on request. Redesign: everything. Rollback: everything unless narrowed.
+  const cats = only ?? (rollback ? ALL_CATEGORIES : redesign ? REDESIGN_CATEGORIES
+    : CATEGORIES.filter((c) => c !== 'posts' || has('--post')));
+  const deleteOld = has('--delete-old');
+  if (deleteOld && !redesign) throw new Error('--delete-old gibt es nur zusammen mit --redesign');
+  const force = list(value('--force-delete'));
+  if (force.length && !deleteOld) throw new Error('--force-delete gibt es nur zusammen mit --delete-old');
   return {
     apply: has('--apply'),
-    rollback: has('--rollback'),
+    rollback,
+    redesign,
+    deleteOld,
     forceGuild: has('--force-guild'),
     showContent: has('--show-content'),
+    keep: list(value('--keep')),
+    force,
+    downloadUrl: value('--download-url'),
+    downloadFile: value('--download-file'),
+    downloadVersion: value('--download-version'),
     cats: new Set(cats),
   };
 }

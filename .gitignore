@@ -10,5 +10,11 @@ release/
 .dev.vars
 .dev.vars.*
 !.dev.vars.example
+# Discord setup state (journal, backups). Lives in %USERPROFILE%\nexus-discord-state;
+# a copy left at the old place or a state dir pointed into the repo is never committed.
+discord/setup/applied.json
+discord/setup/applied.json.tmp
+discord/setup/backup/
+nexus-discord-state/
 # Generated — rebuild with: node scripts/gen-retryable.mjs
 src/types/retryable.generated.ts
