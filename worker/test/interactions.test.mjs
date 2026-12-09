@@ -114,8 +114,10 @@ test('missing or empty DISCORD_PUBLIC_KEY -> every request 401', async () => {
 
 test('stale or future timestamp (more than 5 minutes off) -> 401; within 5 minutes ok', async () => {
   const t = await setup();
-  assert.equal((await t.send({ type: 1 }, { timestamp: String(t.nowS - 301) })).status, 401);
-  assert.equal((await t.send({ type: 1 }, { timestamp: String(t.nowS + 301) })).status, 401);
+  // ±400 s, not ±301: nowS is taken before the request, and a second boundary in between would
+  // shift the difference by one and make a 301 s case flaky.
+  assert.equal((await t.send({ type: 1 }, { timestamp: String(t.nowS - 400) })).status, 401);
+  assert.equal((await t.send({ type: 1 }, { timestamp: String(t.nowS + 400) })).status, 401);
   assert.equal((await t.send({ type: 1 }, { timestamp: 'abc' })).status, 401);
   assert.equal((await t.send({ type: 1 }, { timestamp: String(t.nowS - 290) })).status, 200);
 });
