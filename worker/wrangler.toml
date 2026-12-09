@@ -12,9 +12,15 @@ DISCORD_INVITE     = "u9a7gHQYnH"
 
 # Staging D1 — fill database_id after `wrangler d1 create n-launcher-staging`
 [[d1_databases]]
-binding      = "DB"
+binding       = "DB"
 database_name = "n-launcher-staging"
-database_id  = "TODO_FILL_STAGING_DB_ID"
+database_id   = "TODO_FILL_STAGING_DB_ID"
+
+# Staging KV — fill id after `wrangler kv:namespace create KV`
+# Used for: PKCE OAuth states (10 min TTL) and rate-limit counters (60 s TTL)
+[[kv_namespaces]]
+binding = "KV"
+id      = "TODO_FILL_STAGING_KV_ID"
 
 [env.prod]
 name = "n-launcher-api-prod"
@@ -29,6 +35,11 @@ DISCORD_INVITE     = "u9a7gHQYnH"
 
 # Prod D1 — fill database_id after `wrangler d1 create n-launcher-prod`
 [[env.prod.d1_databases]]
-binding      = "DB"
+binding       = "DB"
 database_name = "n-launcher-prod"
-database_id  = "TODO_FILL_PROD_DB_ID"
+database_id   = "TODO_FILL_PROD_DB_ID"
+
+# Prod KV — fill id after `wrangler kv:namespace create KV --env prod`
+[[env.prod.kv_namespaces]]
+binding = "KV"
+id      = "TODO_FILL_PROD_KV_ID"

@@ -1,7 +1,10 @@
+import { sha256hex } from './crypto.js';
 import type { Env, SessionRow, UserRow } from '../types.js';
 
-// Generate a cryptographically random 32-byte session token.
-export function generateToken(): string {
+const SESSION_DURATION_S = 15 * 60;  // 15 minutes; extended explicitly by /auth/refresh
+
+// Generate a cryptographically random 32-byte opaque session token (hex).
+export function generateRawToken(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -23,48 +26,76 @@ export async function upsertUser(
   `).bind(discordId, username, avatar ?? null).run();
 }
 
+// Creates a session and returns the raw (unhashed) token — the only time it is visible.
+// The SHA-256 hash is what gets stored in the DB.
 export async function createSession(
   env: Env,
   discordId: string,
   accessToken: string,
-  refreshToken: string,
-  expiresIn: number,
+  discordRefreshToken: string,
+  discordExpiresIn: number,
+  hwid: string | null,
+  ip: string | null,
 ): Promise<string> {
-  const token = generateToken();
-  const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
+  const rawToken = generateRawToken();
+  const tokenHash = await sha256hex(rawToken);
+  const now = Math.floor(Date.now() / 1000);
+
   await env.DB.prepare(`
     INSERT INTO sessions
-      (token, discord_id, discord_access_token, discord_refresh_token, discord_token_expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?, unixepoch())
-  `).bind(token, discordId, accessToken, refreshToken, expiresAt).run();
-  return token;
+      (token_hash, discord_id,
+       discord_access_token, discord_refresh_token, discord_token_expires_at,
+       expires_at, hwid, ip, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
+  `).bind(
+    tokenHash, discordId,
+    accessToken, discordRefreshToken, now + discordExpiresIn,
+    now + SESSION_DURATION_S,
+    hwid ?? null,
+    ip ?? null,
+  ).run();
+
+  return rawToken;
 }
 
-export async function getSession(env: Env, token: string): Promise<SessionRow | null> {
-  return env.DB.prepare(
-    'SELECT * FROM sessions WHERE token = ?'
-  ).bind(token).first<SessionRow>();
+// Look up a session by the raw token.
+// Returns null when the token is unknown OR when the session has expired.
+export async function getSession(env: Env, rawToken: string): Promise<SessionRow | null> {
+  const tokenHash = await sha256hex(rawToken);
+  const session = await env.DB.prepare(
+    'SELECT * FROM sessions WHERE token_hash = ?'
+  ).bind(tokenHash).first<SessionRow>();
+
+  if (!session) return null;
+
+  if (session.expires_at < Math.floor(Date.now() / 1000)) return null;
+
+  return session;
 }
 
+// Extend the session window and update Discord tokens after a /auth/refresh call.
 export async function updateSessionTokens(
   env: Env,
-  token: string,
+  rawToken: string,
   accessToken: string,
-  refreshToken: string,
-  expiresIn: number,
+  discordRefreshToken: string,
+  discordExpiresIn: number,
 ): Promise<void> {
-  const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
+  const tokenHash = await sha256hex(rawToken);
+  const now = Math.floor(Date.now() / 1000);
   await env.DB.prepare(`
     UPDATE sessions SET
       discord_access_token     = ?,
       discord_refresh_token    = ?,
-      discord_token_expires_at = ?
-    WHERE token = ?
-  `).bind(accessToken, refreshToken, expiresAt, token).run();
+      discord_token_expires_at = ?,
+      expires_at               = ?
+    WHERE token_hash = ?
+  `).bind(accessToken, discordRefreshToken, now + discordExpiresIn, now + SESSION_DURATION_S, tokenHash).run();
 }
 
-export async function deleteSession(env: Env, token: string): Promise<void> {
-  await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+export async function deleteSession(env: Env, rawToken: string): Promise<void> {
+  const tokenHash = await sha256hex(rawToken);
+  await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
 }
 
 export async function getUser(env: Env, discordId: string): Promise<UserRow | null> {

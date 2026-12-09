@@ -1,5 +1,6 @@
 export interface Env {
   DB: D1Database;
+  KV: KVNamespace;
   // Public vars (wrangler.toml [vars])
   DISCORD_CLIENT_ID:  string;
   GUILD_ID:           string;
@@ -12,11 +13,14 @@ export interface Env {
 }
 
 export interface SessionRow {
-  token:                    string;
+  token_hash:               string;   // SHA-256(raw_token), hex — raw token never stored
   discord_id:               string;
   discord_access_token:     string;
   discord_refresh_token:    string;
-  discord_token_expires_at: number;
+  discord_token_expires_at: number;   // Unix s
+  expires_at:               number;   // Unix s — session expiry (15 min sliding via /auth/refresh)
+  hwid:                     string | null;
+  ip:                       string | null;
   created_at:               number;
 }
 
@@ -39,9 +43,9 @@ export interface DiscordUser {
 
 // Subset returned by Discord /users/@me/guilds/{id}/member
 export interface DiscordMember {
-  user:  DiscordUser;
-  roles: string[];
-  nick:  string | null;
+  user:      DiscordUser;
+  roles:     string[];
+  nick:      string | null;
   joined_at: string;
 }
 
@@ -49,7 +53,7 @@ export interface DiscordMember {
 export interface DiscordTokenResponse {
   access_token:  string;
   refresh_token: string;
-  expires_in:    number;      // seconds
+  expires_in:    number;    // seconds
   token_type:    string;
   scope:         string;
 }

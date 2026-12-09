@@ -9,6 +9,7 @@ export function buildAuthUrl(
   clientId: string,
   redirectUri: string,
   state: string,
+  codeChallenge: string,
 ): string {
   const u = new URL(`${API}/oauth2/authorize`);
   u.searchParams.set('client_id', clientId);
@@ -16,12 +17,15 @@ export function buildAuthUrl(
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('scope', REQUIRED_SCOPES.join(' '));
   u.searchParams.set('state', state);
+  u.searchParams.set('code_challenge', codeChallenge);
+  u.searchParams.set('code_challenge_method', 'S256');
   return u.toString();
 }
 
 export async function exchangeCode(
   code: string,
   redirectUri: string,
+  codeVerifier: string,
   clientId: string,
   clientSecret: string,
 ): Promise<DiscordTokenResponse> {
@@ -29,11 +33,12 @@ export async function exchangeCode(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      client_id: clientId,
+      client_id:     clientId,
       client_secret: clientSecret,
-      grant_type: 'authorization_code',
+      grant_type:    'authorization_code',
       code,
-      redirect_uri: redirectUri,
+      redirect_uri:  redirectUri,
+      code_verifier: codeVerifier,
     }),
   });
   if (!res.ok) {
