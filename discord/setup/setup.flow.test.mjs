@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EMOJI_NAMES } from './lib.mjs';
 
 const GUILD = '1560633581502599311';
 const ADMIN = '1570896411468243171';
@@ -121,7 +122,7 @@ test('plan, apply, re-apply and rollback against a fake server', async () => {
 
     // 2. Apply everything.
     await run('--post', '--apply');
-    assert.equal(s.emojis.length, 26, 'a 502 after creating nx_ok must not create a second one');
+    assert.equal(s.emojis.length, EMOJI_NAMES.length, 'a 502 after creating nx_ok must not create a second one');
     assert.equal(s.emojis.filter((e) => e.name === 'nx_ok').length, 1);
     assert.deepEqual([s.flaky.lostEmoji, s.flaky.lostMessage], [null, null], 'both lost responses were triggered');
     const markers = (c) => s.messages[c].map((m) => m.content.split('\n').at(-1));
@@ -135,7 +136,7 @@ test('plan, apply, re-apply and rollback against a fake server', async () => {
     assert.ok(!s.messages['301'], 'nothing posted to #error-logs');
     assert.equal(s.pins['304'], s.messages['304'][0].id);
     const journal = JSON.parse(readFileSync(join(stateDir, 'applied.json'), 'utf8'));
-    assert.equal(Object.keys(journal.emojis).length, 26);
+    assert.equal(Object.keys(journal.emojis).length, EMOJI_NAMES.length);
     assert.equal(journal.topics['302'].old, 'Bitte lesen');
     assert.equal(journal.images.icon.oldHash, 'oldiconhash');
     assert.ok(existsSync(join(stateDir, journal.images.icon.backup)));
