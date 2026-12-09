@@ -14,6 +14,16 @@ const rec = (contract, code) => contract.error_codes[code].recommendation;
 function faqEntries(c, ch) {
   return [
     {
+      q: 'Was kostet Nexus, wie bekomme ich eine Lizenz?',
+      cause: `Preise und Laufzeiten ändern sich. Sie stehen nur in ${ch('download')}, damit hier keine veraltete Zahl steht.`,
+      todo: `Angebot in ${ch('download')} ansehen. Den Schlüssel danach im Launcher einlösen (Format \`XXXX-XXXX-XXXX\`); er bindet die Lizenz an dein Gerät.`,
+    },
+    {
+      q: 'Welche DMA-Karte brauche ich?',
+      cause: 'Unterstützt ist jede Karte, die die Vorprüfung des Launchers besteht: FTDI-Treiber, LeechCore, FPGA und die erwartete Firmware-Version (`E_DMA_NOT_FOUND`, `E_FPGA_INIT`, `E_FW_MISMATCH`).',
+      todo: `Karte anschließen und die Vorprüfung im Launcher starten; sie nennt den ersten Schritt, der fehlschlägt. Vor einem Kauf in ${ch('tickets')} nachfragen.`,
+    },
+    {
       q: 'Der Launcher meldet „Kein Mitglied des Discord-Servers".',
       cause: 'Der Launcher prüft beim Start, ob dein Discord-Konto auf diesem Server ist, danach alle 5 s für höchstens 5 Minuten (`E_GUILD_MISSING`, `E_GUILD_TIMEOUT`).',
       todo: `Über <https://discord.gg/${DISCORD_INVITE}> beitreten und den Launcher offen lassen. Nach 5 Minuten den Launcher neu starten.`,
@@ -21,7 +31,7 @@ function faqEntries(c, ch) {
     {
       q: 'Die Anmeldung bricht ab.',
       cause: 'Die Discord-Anmeldung im Browser muss in 120 s abgeschlossen sein (`E_AUTH_TIMEOUT`). `E_AUTH_STATE` heißt, die Antwort gehörte nicht zu deinem Anmeldeversuch.',
-      todo: `${rec(c, 'E_AUTH_STATE')} Im Browser direkt bestätigen.`,
+      todo: `Bei \`E_AUTH_TIMEOUT\`: ${rec(c, 'E_AUTH_TIMEOUT')} Bei \`E_AUTH_STATE\`: ${rec(c, 'E_AUTH_STATE')}`,
     },
     {
       q: 'Ich werde abgemeldet.',
@@ -69,6 +79,11 @@ function ruleEntries(c, ch) {
     { rule: `Nur den Launcher aus ${ch('download')} verwenden.`, why: 'Veränderte Dateien erkennt der Launcher beim Start (`E_INTEGRITY`), beschädigte Downloads an der Prüfsumme (`E_CHECKSUM`).' },
     { rule: `Support läuft über ${ch('tickets')}.`, why: 'Nur im Ticket sieht das Team Fehlercode und Log zusammen. Tokens und Hardware-ID sind im Log geschwärzt.' },
     { rule: 'Gesperrte Konten klären das im Ticket.', why: `\`E_BANNED\`: ${c.error_codes.E_BANNED.message} ${rec(c, 'E_BANNED')}` },
+    // Conduct.
+    { rule: 'Keine Werbung, kein Spam.', why: 'Fremde Einladungen, Shop-Links und Kettennachrichten verdrängen Antworten. Ungefragte DMs an Mitglieder sind meist Betrugsversuche, auch wenn sie nach Team aussehen.' },
+    { rule: 'Ein Ticket pro Problem, sachlich, ohne Pings.', why: 'Ein Ticket hält Fehlercode, Log und Verlauf zusammen. Pings und doppelte Tickets beschleunigen nichts, sie verteilen die Antwort auf mehrere Stellen.' },
+    { rule: 'Keine Diskussion fremder Cheats oder Anbieter.', why: 'Keine Links, Vergleiche oder Angebote. Support gibt es hier nur für Nexus; zu fremder Software kann das Team nichts sagen.' },
+    { rule: `Regelverstöße in ${ch('tickets')} melden.`, why: 'Link zur Nachricht oder Screenshot ins Ticket. Nicht im Kanal austragen: Im Ticket sieht das Team den Zusammenhang, im Kanal entsteht nur Streit.' },
   ];
 }
 

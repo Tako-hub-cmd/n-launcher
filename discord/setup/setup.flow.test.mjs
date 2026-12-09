@@ -2,7 +2,7 @@
 // rollback. No network. node --test discord/setup/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,7 +39,10 @@ function fakeDiscord() {
     messages: {},
     pins: {},
     calls: [],
-    flaky: { 429: 1, 503: 1 },
+    // 429 on the first emoji POST, 503 on the first guild PATCH; nx_ok is created but its
+    // response comes back as 502; the first #fehlercodes message is created but the
+    // connection drops before the response.
+    flaky: { 429: 1, 503: 1, lostEmoji: 'nx_ok', lostMessage: '304' },
   };
   const json = (body, status = 200) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -60,7 +63,11 @@ function fakeDiscord() {
     if (method === 'GET' && path === `/guilds/${GUILD}/channels`) return json(s.channels);
     if (method === 'GET' && path === `/guilds/${GUILD}/emojis`) return json(s.emojis);
     if (method === 'GET' && path === `/guilds/${GUILD}/stickers`) return json(s.stickers);
-    if (method === 'POST' && path === `/guilds/${GUILD}/emojis`) { const e = { id: id(), name: body.name, animated: false }; s.emojis.push(e); return json(e); }
+    if (method === 'POST' && path === `/guilds/${GUILD}/emojis`) {
+      const e = { id: id(), name: body.name, animated: false }; s.emojis.push(e);
+      if (s.flaky.lostEmoji === body.name) { s.flaky.lostEmoji = null; return json({ message: 'Bad Gateway' }, 502); }
+      return json(e);
+    }
     if (method === 'POST' && path === `/guilds/${GUILD}/stickers`) { const e = { id: id(), name: init.body.get('name') }; s.stickers.push(e); return json(e); }
     if ((m = path.match(/^\/guilds\/\d+\/(emojis|stickers)\/(\d+)$/)) && method === 'DELETE') {
       s[m[1]] = s[m[1]].filter((x) => x.id !== m[2]); return json(null, 204);
@@ -70,7 +77,9 @@ function fakeDiscord() {
     if ((m = path.match(/^\/channels\/(\d+)\/messages$/))) {
       const list = (s.messages[m[1]] ??= []);
       if (method === 'GET') return json([...list].reverse());
-      const msg = { id: id(), content: body.content, author: { id: 'bot' } }; list.push(msg); return json(msg);
+      const msg = { id: id(), content: body.content, author: { id: 'bot' } }; list.push(msg);
+      if (s.flaky.lostMessage === m[1]) { s.flaky.lostMessage = null; throw new TypeError('fetch failed'); }
+      return json(msg);
     }
     if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/))) {
       const list = (s.messages[m[1]] ??= []);
@@ -101,15 +110,22 @@ test('plan, apply, re-apply and rollback against a fake server', async () => {
   const run = async (...argv) => { process.argv = ['node', 'setup.mjs', ...argv]; out.length = 0; await main(); return out.join('\n'); };
 
   try {
-    // 1. Plan changes nothing.
-    const plan = await run('--post');
+    // 1. Plan changes nothing; the preview shows the real message form.
+    const plan = await run('--post', '--show-content');
     assert.ok(!s.calls.some((c) => !c.startsWith('GET')), 'plan must only read');
     assert.match(plan, /fehlercodes\s+#fehlercodes \(304\)/);
     assert.match(plan, /Thema #regeln → nx_rules/);
+    assert.match(plan, /<:nx_faq:0> \*\*Häufige Fragen\*\*/);
+    assert.doesNotMatch(plan, /(^|[^<]):nx_[a-z]+:(?!\d)/m, 'no bare :shortcode: in the preview');
+    assert.match(plan, /\n-# faq 1\/\d/);
 
     // 2. Apply everything.
     await run('--post', '--apply');
-    assert.equal(s.emojis.length, 26);
+    assert.equal(s.emojis.length, 26, 'a 502 after creating nx_ok must not create a second one');
+    assert.equal(s.emojis.filter((e) => e.name === 'nx_ok').length, 1);
+    assert.deepEqual([s.flaky.lostEmoji, s.flaky.lostMessage], [null, null], 'both lost responses were triggered');
+    const markers = (c) => s.messages[c].map((m) => m.content.split('\n').at(-1));
+    assert.equal(new Set(markers('304')).size, markers('304').length, 'a lost message response must not post a chunk twice');
     assert.equal(s.stickers.length, 5);
     assert.match(s.guild.icon, /^set:/);
     assert.equal(s.channels.find((c) => c.id === '302').topic, `<:nx_rules:${s.emojis.find((e) => e.name === 'nx_rules').id}> Bitte lesen`);
@@ -132,13 +148,32 @@ test('plan, apply, re-apply and rollback against a fake server', async () => {
     assert.match(again, /Emoji nx_ok\s+\(existiert schon\)/);
     assert.match(again, /schon aktuell/);
 
-    // 4. Rollback restores the previous state.
+    // 3b. Same bot posts something else after the FAQ; the journal entry is lost. The re-run
+    // finds its messages by marker and leaves the foreign one alone, also on rollback.
+    const foreign = { id: '9000000', content: 'Release 1.2 ist da.', author: { id: 'bot' } };
+    s.messages['303'].push(foreign);
+    const j = JSON.parse(readFileSync(join(stateDir, 'applied.json'), 'utf8'));
+    delete j.posts.faq;
+    writeFileSync(join(stateDir, 'applied.json'), JSON.stringify(j));
+    await run('--post', '--apply', '--only', 'posts');
+    assert.equal(s.messages['303'].length, before[2] + 1);
+    assert.equal(foreign.content, 'Release 1.2 ist da.');
+
+    // 4. Rollback with one backup missing: that image stays, nothing fails, entry is kept.
+    const backupFile = join(stateDir, journal.images.icon.backup);
+    const saved = readFileSync(backupFile);
+    unlinkSync(backupFile);
+    const partial = await run('--rollback', '--apply');
+    assert.match(partial, /Sicherung backup\/icon\.png fehlt, Bild bleibt/);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(stateDir, 'applied.json'), 'utf8')).images), ['icon']);
+    assert.deepEqual(s.messages['303'], [foreign], 'only the foreign message survives');
+    writeFileSync(backupFile, saved);
     await run('--rollback', '--apply');
     assert.equal(s.emojis.length, 0);
     assert.equal(s.stickers.length, 0);
     assert.equal(s.channels.find((c) => c.id === '302').topic, 'Bitte lesen');
     assert.equal(s.channels.find((c) => c.id === '303').topic, null);
-    assert.deepEqual(['303', '302', '304'].map((c) => s.messages[c].length), [0, 0, 0]);
+    assert.deepEqual(['303', '302', '304'].map((c) => s.messages[c].length), [1, 0, 0]);
     assert.equal(s.guild.banner, null);
     assert.match(s.guild.icon, /^set:/, 'icon restored from backup, not cleared');
     assert.equal(s.guild.roles.find((r) => r.id === '201').unicode_emoji, '🛡️');

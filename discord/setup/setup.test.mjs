@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   emojiForChannel, topicWith, emojiTag, chunkBlocks, slotPlan, readPngSize, checkAsset,
   validateAssets, AssetError, resolveChannel, auditReason, isRetryableStatus, parseArgs,
-  RELEASE_CHANNEL_ID, MESSAGE_LIMIT, EMOJI_NAMES,
+  RELEASE_CHANNEL_ID, MESSAGE_LIMIT, EMOJI_NAMES, isIdempotent, createOnce, markChunks, readMarker, findMarked,
 } from './lib.mjs';
 import { buildPost, POSTS } from './content.mjs';
 
@@ -108,6 +108,58 @@ test('resolveChannel: ID wins, exact name beats pattern, ambiguity is never gues
   assert.match(noExact.how, /mehrdeutig/);
 });
 
+test('resolveChannel: an ID must point to a channel the bot can post into', () => {
+  const chans = [
+    { id: '1', name: 'news', type: 5, position: 0 },
+    { id: '2', name: 'fehlercodes', type: 15, position: 1 },
+    { id: '3', name: 'Info', type: 4, position: 2 },
+  ];
+  const spec = { label: '#fehlercodes', exact: ['fehlercodes'], pattern: /fehlercode/ };
+  assert.equal(resolveChannel(chans, { ...spec, envId: '1' }).channel.id, '1', 'announcement channels accept messages');
+  assert.throws(() => resolveChannel(chans, { ...spec, envId: '2' }), /Forum, dort kann der Bot nicht posten/);
+  assert.throws(() => resolveChannel(chans, { ...spec, envId: '3' }), /Kategorie/);
+  assert.equal(resolveChannel(chans, spec).channel, null, 'name path filters the same way');
+});
+
+test('only POST is treated as non-idempotent', () => {
+  assert.ok(!isIdempotent('POST'));
+  for (const m of ['GET', 'PATCH', 'PUT', 'DELETE']) assert.ok(isIdempotent(m));
+});
+
+test('createOnce looks before posting again after an uncertain failure', async () => {
+  const uncertain = () => Object.assign(new Error('502'), { uncertain: true });
+  let posts = 0;
+  // Created on the server, response lost: found by lookup, no second POST.
+  assert.deepEqual(await createOnce(async () => { posts++; throw uncertain(); }, async () => ({ id: '7' })), { id: '7' });
+  assert.equal(posts, 1);
+  // Not created: posted again.
+  posts = 0;
+  const r = await createOnce(async () => { if (++posts === 1) throw uncertain(); return { id: '8' }; }, async () => undefined);
+  assert.deepEqual([r, posts], [{ id: '8' }, 2]);
+  // Certain errors (4xx) are not retried.
+  posts = 0;
+  await assert.rejects(createOnce(async () => { posts++; throw new Error('400'); }, async () => ({ id: 'x' })), /400/);
+  assert.equal(posts, 1);
+});
+
+test('markers: posts find their own messages, never a neighbour', () => {
+  const chunks = markChunks('faq', ['A', 'B']);
+  assert.deepEqual(chunks, ['A\n-# faq 1/2', 'B\n-# faq 2/2']);
+  assert.deepEqual(readMarker(chunks[1]), { key: 'faq', index: 1, total: 2 });
+  assert.equal(readMarker('Release 1.2\n-# Hinweis'), null);
+  const msgs = [
+    { id: '10', author: { id: 'bot' }, content: chunks[0] },
+    { id: '11', author: { id: 'bot' }, content: 'Release 1.2 ist da.' },
+    { id: '12', author: { id: 'bot' }, content: 'Regeln\n-# regeln 1/1' },
+    { id: '13', author: { id: 'other' }, content: chunks[1] },
+    { id: '14', author: { id: 'bot' }, content: chunks[1] },
+    { id: '15', author: { id: 'bot' }, content: chunks[1] },
+  ];
+  assert.deepEqual(findMarked(msgs, 'bot', 'faq'), ['10', '14']);
+  const holed = findMarked(msgs.filter((m) => m.id !== '10'), 'bot', 'faq');
+  assert.deepEqual([holed.length, holed[0], holed[1]], [2, undefined, '14'], 'missing chunk 1 stays a hole to be posted');
+});
+
 test('audit reason is URL-encoded, only 5xx gateway errors are retried', () => {
   assert.equal(auditReason('Nexus Server-Setup ä'), 'Nexus%20Server-Setup%20%C3%A4');
   for (const s of [500, 502, 503, 504]) assert.ok(isRetryableStatus(s));
@@ -123,10 +175,22 @@ test('parseArgs: --only narrows, posts need --post, rollback covers all', () => 
   assert.throws(() => parseArgs(['--only', 'bogus']));
 });
 
+// #fehlercodes is built from contract.json; the launcher shows src/main/errors.ts, a hand
+// copy. Both must say the same thing.
+test('launcher error table matches contract.json word for word', () => {
+  const ts = readFileSync(join(HERE, '..', '..', 'src', 'main', 'errors.ts'), 'utf8');
+  const row = /^\s*(E_[A-Z_]+):\s*\{\s*message:\s*'([^']*)',\s*recommendation:\s*'([^']*)'\s*\}/gm;
+  const launcher = Object.fromEntries([...ts.matchAll(row)].map(([, code, message, recommendation]) => [code, { message, recommendation }]));
+  for (const [code, e] of Object.entries(contract.error_codes)) {
+    assert.deepEqual(launcher[code], { message: e.message, recommendation: e.recommendation }, code);
+  }
+});
+
 test('posts: every code listed once, entries have cause and action, chunks fit', () => {
   const ctx = { tag: (n) => `<:${n}:123456789012345678>`, channel: (k) => `<#${k}>` };
   for (const key of Object.keys(POSTS)) {
     for (const chunk of buildPost(key, contract, ctx)) assert.ok(chunk.length <= MESSAGE_LIMIT, key);
+    for (const chunk of markChunks(key, buildPost(key, contract, ctx))) assert.ok(chunk.length <= 2000, `${key} with marker`);
   }
   const errors = buildPost('fehlercodes', contract, ctx).join('\n');
   for (const code of Object.keys(contract.error_codes)) {

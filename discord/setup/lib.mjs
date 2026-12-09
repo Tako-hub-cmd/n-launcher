@@ -128,15 +128,22 @@ export function emojiForChannel(ch) {
   return null;
 }
 
-const TEXT_TYPES = [0, 5];
+// Channel types that accept POST /channels/{id}/messages: text (0) and announcement (5).
+// Category, voice, stage and forum do not.
+export const TEXT_TYPES = [0, 5];
+const TYPE_NAMES = { 2: 'Sprachkanal', 4: 'Kategorie', 13: 'Bühne', 15: 'Forum', 16: 'Medienkanal' };
 const byPosition = (a, b) => a.position - b.position;
 
 // Picks one channel: explicit ID first, then an exact name, then a pattern that must match
-// exactly one channel. Never guesses between several candidates.
+// exactly one channel. Never guesses between several candidates. All three paths accept
+// only channels a bot can post into.
 export function resolveChannel(channels, { label, envId, exact = [], pattern = null }) {
   if (envId) {
     const c = channels.find((x) => x.id === envId);
     if (!c) throw new Error(`${label}: Kanal-ID ${envId} gibt es auf diesem Server nicht`);
+    if (!TEXT_TYPES.includes(c.type)) {
+      throw new Error(`${label}: Kanal-ID ${envId} (#${c.name}) ist ${TYPE_NAMES[c.type] ?? `Typ ${c.type}`}, dort kann der Bot nicht posten`);
+    }
     return { channel: c, how: 'per ID aus der Umgebung' };
   }
   const text = channels.filter((c) => TEXT_TYPES.includes(c.type)).sort(byPosition);
@@ -183,6 +190,33 @@ export function chunkBlocks(header, blocks, { limit = MESSAGE_LIMIT, sep = '\n' 
   return chunks;
 }
 
+// Every posted message ends with a subtext marker "-# faq 1/2". Re-runs and rollback find
+// their own messages by this marker, never by position, so another bot message in the
+// channel is never adopted, overwritten or deleted.
+const MARKER = /\n-# ([a-z]+) (\d+)\/(\d+)$/;
+
+export function markChunks(key, chunks) {
+  return chunks.map((c, i) => `${c}\n-# ${key} ${i + 1}/${chunks.length}`);
+}
+
+export function readMarker(content) {
+  const m = MARKER.exec(content ?? '');
+  return m ? { key: m[1], index: Number(m[2]) - 1, total: Number(m[3]) } : null;
+}
+
+// IDs of a post's messages by marker position. Holes stay undefined (to be posted);
+// duplicates of one position keep the oldest. Messages by other authors are ignored.
+export function findMarked(messages, authorId, key) {
+  const ids = [];
+  const sorted = [...messages].sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  for (const m of sorted) {
+    if (m.author?.id !== authorId) continue;
+    const mk = readMarker(m.content);
+    if (mk?.key === key && ids[mk.index] === undefined) ids[mk.index] = m.id;
+  }
+  return ids;
+}
+
 // --- slots ------------------------------------------------------------------------
 
 export function slotPlan(wanted, existing, used, limit) {
@@ -203,6 +237,25 @@ export const STICKER_SLOTS = [5, 15, 30, 60];
 
 export const auditReason = (text) => encodeURIComponent(text);
 export const isRetryableStatus = (status) => [500, 502, 503, 504].includes(status);
+
+// POST creates something and is not idempotent: a 5xx or a lost response can mean it was
+// created anyway. Such requests are never retried blindly; the caller looks first.
+export const isIdempotent = (method) => method !== 'POST';
+
+// Create with lookup: on an uncertain failure, ask `find` whether the object exists before
+// posting again. `post` throws errors with .uncertain = true for that case.
+export async function createOnce(post, find, { tries = 3 } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      return await post();
+    } catch (err) {
+      if (!err.uncertain) throw err;
+      const found = await find();
+      if (found) return found;
+      if (i >= tries) throw err;
+    }
+  }
+}
 
 export function parseArgs(argv) {
   const has = (f) => argv.includes(f);

@@ -105,7 +105,7 @@ node discord/setup/setup.mjs --rollback --apply     # Rücknahme ausführen
 | Umgebung | Zweck |
 |---|---|
 | `DISCORD_BOT_TOKEN` | Pflicht |
-| `ERROR_CHANNEL_ID`, `FAQ_CHANNEL_ID`, `RULES_CHANNEL_ID` | Zielkanal der Beiträge festlegen; sonst exakter Name, dann eindeutiges Namensmuster. Mehrdeutig heißt: übersprungen |
+| `ERROR_CHANNEL_ID`, `FAQ_CHANNEL_ID`, `RULES_CHANNEL_ID` | Zielkanal der Beiträge festlegen; sonst exakter Name, dann eindeutiges Namensmuster. Mehrdeutig heißt: übersprungen. Nur Text- und Ankündigungskanäle; eine ID auf Forum, Kategorie oder Sprachkanal bricht vor dem ersten Schreiben ab |
 | `TICKET_CHANNEL_ID`, `DOWNLOAD_CHANNEL_ID` | Kanäle, auf die die Texte verlinken |
 | `GUILD_ID` | nur mit `--force-guild`, sonst Abbruch vor dem ersten Request |
 
@@ -118,8 +118,15 @@ Ablauf und Absicherung:
 - Jede Änderung landet sofort in `discord/setup/applied.json`: angelegte Emoji- und Sticker-IDs, alte Themen,
   Message-IDs der Beiträge, gesetzte Bilder. Vorhandene Icons, Banner und Rollen-Icons werden vorher nach
   `discord/setup/backup/` gesichert, die Rücknahme stellt sie wieder her statt sie zu leeren.
+  Fehlt eine Sicherung, bleibt das Bild stehen, der Lauf geht weiter und der Journal-Eintrag bleibt für später.
+- **`applied.json` und `backup/` nach jedem `--apply` zusammen committen.** Das Journal verweist auf die Dateien in
+  `backup/`; ohne sie stellt die Rücknahme auf einem anderen Rechner nichts wieder her.
 - Ein zweiter Lauf legt nichts doppelt an: Emojis und Sticker per Name, Beiträge werden bearbeitet statt neu gepostet.
-- 429 wartet `retry_after` ab, 500/502/503/504 und Netzfehler werden mit Backoff wiederholt.
+- Jede Nachricht eines Beitrags endet mit einer Marke in Kleinschrift (`-# faq 1/2`). Ohne Journal findet das Skript
+  seine Nachrichten nur über diese Marke; andere Nachrichten im Kanal, auch vom selben Bot, werden nie bearbeitet oder gelöscht.
+- 429 wartet `retry_after` ab. 500/502/503/504 und Netzfehler werden bei lesenden und ändernden Requests mit Backoff
+  wiederholt, beim Anlegen (POST) nicht blind: Dort liest das Skript erst nach, ob Emoji, Sticker oder Nachricht trotz
+  Fehler entstanden ist, und übernimmt die ID statt ein Duplikat anzulegen.
 - Tests: `node --test discord/setup/` (Einzelfunktionen und ein kompletter Lauf gegen einen simulierten Server).
 
 Der Bot braucht „Server verwalten", „Ausdrücke erstellen", „Rollen verwalten", „Kanäle verwalten",

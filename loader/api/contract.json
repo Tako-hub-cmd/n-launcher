@@ -151,7 +151,7 @@
   "error_codes": {
     "E_AUTH_CODE":       { "message": "Autorisierungsfehler bei Discord.",              "recommendation": "Melde dich erneut an.",                                            "inline": false, "retryable": false },
     "E_AUTH_STATE":      { "message": "CSRF-Schutz ausgelöst.",                         "recommendation": "Starte die Anmeldung erneut.",                                      "inline": false, "retryable": false },
-    "E_AUTH_TIMEOUT":    { "message": "Anmeldung abgelaufen.",                          "recommendation": "Versuche die Anmeldung in 120 Sekunden erneut.",                    "inline": false, "retryable": false },
+    "E_AUTH_TIMEOUT":    { "message": "Anmeldung abgelaufen.",                          "recommendation": "Starte die Anmeldung erneut und bestätige im Browser innerhalb von 120 Sekunden.", "inline": false, "retryable": false },
     "E_TOKEN_EXPIRED":   { "message": "Sitzung abgelaufen.",                            "recommendation": "Melde dich erneut an.",                                            "inline": false, "retryable": false },
     "E_GUILD_MISSING":   { "message": "Kein Mitglied des Discord-Servers.",             "recommendation": "Tritt dem Server bei und starte neu.",                              "inline": false, "retryable": false },
     "E_GUILD_TIMEOUT":   { "message": "Zeitüberschreitung beim Server-Check.",          "recommendation": "Tritt dem Server bei und versuche es erneut.",                       "inline": false, "retryable": false },

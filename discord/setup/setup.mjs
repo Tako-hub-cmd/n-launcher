@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_GUILD_ID, EMOJI_NAMES, STICKERS, ROLE_ICONS, IMAGES, EMOJI_SLOTS, STICKER_SLOTS,
   validateAssets, AssetError, emojiForChannel, resolveChannel, emojiTag, topicWith,
-  slotPlan, auditReason, isRetryableStatus, parseArgs,
+  slotPlan, auditReason, isRetryableStatus, isIdempotent, createOnce, markChunks, findMarked, parseArgs,
 } from './lib.mjs';
 import { POSTS, buildPost } from './content.mjs';
 import { emptyJournal, loadJournal, saveJournal, journalIsEmpty } from './journal.mjs';
@@ -53,10 +53,18 @@ class ApiError extends Error {
   }
 }
 
+// 429 is always retried: Discord did not process the request. Network errors and 5xx are
+// retried only for idempotent methods; for POST they come back as .uncertain so the caller
+// can check whether the object was created before trying again (createOnce).
 function makeApi(token) {
   const reason = auditReason('Nexus Server-Setup');
   return async function api(method, path, body, form) {
     let backoff = 1000;
+    const uncertain = async (err) => {
+      await sleep(backoff);
+      err.uncertain = true;
+      throw err;
+    };
     for (let attempt = 1; ; attempt++) {
       const headers = { Authorization: `Bot ${token}`, 'X-Audit-Log-Reason': reason };
       if (body && !form) headers['Content-Type'] = 'application/json';
@@ -64,6 +72,7 @@ function makeApi(token) {
       try {
         res = await fetch(API + path, { method, headers, body: form ?? (body ? JSON.stringify(body) : undefined) });
       } catch (err) {
+        if (!isIdempotent(method)) return uncertain(err);
         if (attempt >= 5) throw err;
         await sleep(backoff); backoff *= 2; continue;
       }
@@ -72,7 +81,10 @@ function makeApi(token) {
         await sleep((j.retry_after ?? 2) * 1000 + 300);
         continue;
       }
-      if (isRetryableStatus(res.status) && attempt < 5) { await sleep(backoff); backoff *= 2; continue; }
+      if (isRetryableStatus(res.status)) {
+        if (!isIdempotent(method)) return uncertain(new ApiError(method, path, res.status, await res.text()));
+        if (attempt < 5) { await sleep(backoff); backoff *= 2; continue; }
+      }
       if (!res.ok) throw new ApiError(method, path, res.status, await res.text());
       return res.status === 204 ? null : res.json();
     }
@@ -87,7 +99,10 @@ async function backupImage(url, name) {
   return `backup/${name}`;
 }
 
-const readBackup = (rel) => dataUri(readFileSync(join(STATE_DIR, rel)));
+const backupPath = (rel) => join(STATE_DIR, rel);
+const hasBackup = (rel) => existsSync(backupPath(rel));
+const readBackup = (rel) => dataUri(readFileSync(backupPath(rel)));
+const MISSING_BACKUP = (rel) => `Sicherung ${rel} fehlt, Bild bleibt; Journal-Eintrag bleibt für einen späteren Lauf`;
 
 export async function main() {
   const major = Number(process.versions.node.split('.')[0]);
@@ -218,7 +233,10 @@ async function buildSetupSteps(c) {
   for (const n of EMOJI_NAMES) {
     if (ePlan.exists.includes(n)) { step('emojis', `Emoji ${n}`, null, 'existiert schon'); continue; }
     step('emojis', `Emoji ${n} hochladen`, async () => {
-      const e = await api('POST', `/guilds/${guild.id}/emojis`, { name: n, image: dataUri(readAsset(`emoji/${n}.png`)), roles: [] });
+      const e = await createOnce(
+        () => api('POST', `/guilds/${guild.id}/emojis`, { name: n, image: dataUri(readAsset(`emoji/${n}.png`)), roles: [] }),
+        async () => (await api('GET', `/guilds/${guild.id}/emojis`)).find((x) => x.name === n),
+      );
       emojiMap.set(n, e.id);
       journal.emojis[n] = e.id;
       await save();
@@ -232,12 +250,18 @@ async function buildSetupSteps(c) {
   for (const s of STICKERS) {
     if (sPlan.exists.includes(s.name)) { step('stickers', `Sticker „${s.name}"`, null, 'existiert schon'); continue; }
     step('stickers', `Sticker „${s.name}" hochladen`, async () => {
-      const form = new FormData();
-      form.append('name', s.name);
-      form.append('description', s.description);
-      form.append('tags', s.tags);
-      form.append('file', new Blob([readAsset(`stickers/${s.file}.png`)], { type: 'image/png' }), `${s.file}.png`);
-      const created = await api('POST', `/guilds/${guild.id}/stickers`, null, form);
+      const form = () => {
+        const f = new FormData();
+        f.append('name', s.name);
+        f.append('description', s.description);
+        f.append('tags', s.tags);
+        f.append('file', new Blob([readAsset(`stickers/${s.file}.png`)], { type: 'image/png' }), `${s.file}.png`);
+        return f;
+      };
+      const created = await createOnce(
+        () => api('POST', `/guilds/${guild.id}/stickers`, null, form()),
+        async () => (await api('GET', `/guilds/${guild.id}/stickers`)).find((x) => x.name === s.name),
+      );
       journal.stickers[s.name] = created.id;
       await save();
     }, needExpr ?? (sPlan.noSlot.includes(s.name) ? `kein freier Platz (${stickers.length}/${stickerLimit})` : null));
@@ -286,20 +310,22 @@ async function buildSetupSteps(c) {
 
   // Posts: #faq, #regeln, #fehlercodes. Edited in place on later runs, first message pinned.
   const canPin = has(PERM.PIN_MESSAGES) || has(PERM.MANAGE_MESSAGES);
-  const previewTag = (n) => emojiTag(n, emojiMap) ?? `:${n}:`;
+  // Preview uses the exact form the message will have; emojis not yet created get ID 0.
+  const previewTag = (n) => emojiTag(n, emojiMap) ?? `<:${n}:0>`;
+  const marked = (key, ctx) => markChunks(key, buildPost(key, contract, ctx));
 
-  async function existingIds(key, channel, count) {
+  // Own messages of a post, found by their "-# key i/n" marker. Journal IDs win when the
+  // journal belongs to this channel.
+  async function existingIds(key, channel) {
     const rec = journal.posts[key];
     if (rec?.channelId === channel.id) return rec.messageIds;
     const msgs = await api('GET', `/channels/${channel.id}/messages?limit=100`);
-    const mine = msgs.filter((m) => m.author?.id === me.id).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
-    const head = mine.findIndex((m) => m.content.split('\n')[0].endsWith(`**${POSTS[key].title}**`));
-    return head < 0 ? [] : mine.slice(head, head + count).map((m) => m.id);
+    return findMarked(msgs, me.id, key);
   }
 
   for (const key of Object.keys(POSTS)) {
     const { channel, how } = targets[key];
-    const preview = buildPost(key, contract, { tag: previewTag, channel: channelRef });
+    const preview = marked(key, { tag: previewTag, channel: channelRef });
     if (args.showContent) {
       console.log(`----- ${key} (${preview.length} Nachricht(en)) -----`);
       preview.forEach((p, i) => console.log(`[${i + 1}/${preview.length}, ${p.length} Zeichen]\n${p}\n`));
@@ -311,32 +337,41 @@ async function buildSetupSteps(c) {
       : null;
     let note = null;
     if (!skip && args.cats.has('posts')) {
-      const ids = await existingIds(key, channel, preview.length).catch(() => null);
+      const ids = await existingIds(key, channel).catch(() => null);
+      const edit = ids ? preview.filter((_, i) => ids[i]).length : 0;
+      const extra = ids ? ids.slice(preview.length).filter(Boolean).length : 0;
       note = ids === null ? 'Verlauf nicht lesbar'
-        : `${preview.length} Nachricht(en): ${Math.min(ids.length, preview.length)} bearbeiten, ${Math.max(0, preview.length - ids.length)} neu`
+        : `${preview.length} Nachricht(en): ${edit} bearbeiten, ${preview.length - edit} neu${extra ? `, ${extra} überzählige löschen` : ''}`
           + `${canPin ? ', erste anheften' : ', ohne Anheften (Recht fehlt)'}`;
     }
     step('posts', `Beitrag in #${channel?.name ?? key}`, async () => {
       const tag = (n) => emojiTag(n, emojiMap);
       const gone = POSTS[key].needs.filter((n) => !tag(n));
       if (gone.length) return `Emoji ${gone.join(', ')} fehlt`;
-      const chunks = buildPost(key, contract, { tag, channel: channelRef });
+      const chunks = marked(key, { tag, channel: channelRef });
       if (journal.posts[key]?.channelId !== channel.id) {
-        journal.posts[key] = { channelId: channel.id, messageIds: await existingIds(key, channel, chunks.length), pinned: null };
+        journal.posts[key] = { channelId: channel.id, messageIds: await existingIds(key, channel), pinned: null };
         await save();
       }
       const rec = journal.posts[key];
       const body = (content) => ({ content, allowed_mentions: { parse: [] } });
+      // A lost response to a message POST is resolved by looking for the marker of that position.
+      const findPosted = (i) => async () => {
+        const msgs = await api('GET', `/channels/${channel.id}/messages?limit=100`);
+        const id = findMarked(msgs, me.id, key)[i];
+        return id && !rec.messageIds.includes(id) ? { id } : null;
+      };
       for (let i = 0; i < chunks.length; i++) {
         if (rec.messageIds[i]) {
           try { await api('PATCH', `/channels/${channel.id}/messages/${rec.messageIds[i]}`, body(chunks[i])); continue; }
           catch (err) { if (err.status !== 404) throw err; }
         }
-        rec.messageIds[i] = (await api('POST', `/channels/${channel.id}/messages`, body(chunks[i]))).id;
+        rec.messageIds[i] = (await createOnce(() => api('POST', `/channels/${channel.id}/messages`, body(chunks[i])), findPosted(i))).id;
         await save();
       }
       while (rec.messageIds.length > chunks.length) {
-        await ignore404(api('DELETE', `/channels/${channel.id}/messages/${rec.messageIds.at(-1)}`));
+        const id = rec.messageIds.at(-1);
+        if (id) await ignore404(api('DELETE', `/channels/${channel.id}/messages/${id}`));
         rec.messageIds.pop();
         await save();
       }
@@ -355,9 +390,10 @@ function buildRollbackSteps({ api, guild, journal, save, step, ignore404 }) {
     return;
   }
   for (const [key, rec] of Object.entries(journal.posts)) {
-    step('posts', `Beitrag ${key} löschen (${rec.messageIds.length} Nachricht(en))`, async () => {
+    step('posts', `Beitrag ${key} löschen (${rec.messageIds.filter(Boolean).length} Nachricht(en))`, async () => {
       while (rec.messageIds.length) {
-        await ignore404(api('DELETE', `/channels/${rec.channelId}/messages/${rec.messageIds.at(-1)}`));
+        const id = rec.messageIds.at(-1);
+        if (id) await ignore404(api('DELETE', `/channels/${rec.channelId}/messages/${id}`));
         rec.messageIds.pop();
         await save();
       }
@@ -373,20 +409,26 @@ function buildRollbackSteps({ api, guild, journal, save, step, ignore404 }) {
     }, null, t.old ? `alt: ${t.old.slice(0, 60)}` : 'alt: leer');
   }
   for (const [id, r] of Object.entries(journal.roleIcons)) {
+    const note = !r.backup ? 'Icon wird entfernt' : hasBackup(r.backup) ? `aus ${r.backup}` : MISSING_BACKUP(r.backup);
     step('roles', `Rollen-Icon ${r.name} zurücksetzen`, async () => {
       if (r.set) {
+        if (r.backup && !hasBackup(r.backup)) return MISSING_BACKUP(r.backup);
         await ignore404(api('PATCH', `/guilds/${guild.id}/roles/${id}`, { icon: r.backup ? readBackup(r.backup) : null, unicode_emoji: r.oldUnicode }));
       }
       delete journal.roleIcons[id];
       await save();
-    }, null, r.backup ? `aus ${r.backup}` : 'Icon wird entfernt');
+    }, null, note);
   }
   for (const [key, im] of Object.entries(journal.images)) {
+    const note = !im.backup ? 'Bild wird entfernt' : hasBackup(im.backup) ? `aus ${im.backup}` : MISSING_BACKUP(im.backup);
     step('images', `${IMAGE_LABEL[key]} zurücksetzen`, async () => {
-      if (im.set) await api('PATCH', `/guilds/${guild.id}`, { [key]: im.backup ? readBackup(im.backup) : null });
+      if (im.set) {
+        if (im.backup && !hasBackup(im.backup)) return MISSING_BACKUP(im.backup);
+        await api('PATCH', `/guilds/${guild.id}`, { [key]: im.backup ? readBackup(im.backup) : null });
+      }
       delete journal.images[key];
       await save();
-    }, null, im.backup ? `aus ${im.backup}` : 'Bild wird entfernt');
+    }, null, note);
   }
   for (const [name, id] of Object.entries(journal.stickers)) {
     step('stickers', `Sticker „${name}" löschen`, async () => {

@@ -7,7 +7,8 @@ export interface ErrorEntry {
 export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_AUTH_CODE:       { message: 'Autorisierungsfehler bei Discord.',              recommendation: 'Melde dich erneut an.' },
   E_AUTH_STATE:      { message: 'CSRF-Schutz ausgelöst.',                         recommendation: 'Starte die Anmeldung erneut.' },
-  E_AUTH_TIMEOUT:    { message: 'Anmeldung abgelaufen.',                          recommendation: 'Versuche die Anmeldung in 120 Sekunden erneut.' },
+  E_AUTH_TIMEOUT:    { message: 'Anmeldung abgelaufen.',                          recommendation: 'Starte die Anmeldung erneut und bestätige im Browser innerhalb von 120 Sekunden.' },
+  E_TOKEN_EXPIRED:   { message: 'Sitzung abgelaufen.',                            recommendation: 'Melde dich erneut an.' },
   E_GUILD_MISSING:   { message: 'Kein Mitglied des Discord-Servers.',             recommendation: 'Tritt dem Server bei und starte neu.' },
   E_GUILD_TIMEOUT:   { message: 'Zeitüberschreitung beim Server-Check.',          recommendation: 'Tritt dem Server bei und versuche es erneut.' },
   E_LICENCE_INVALID: { message: 'Ungültiger oder bereits eingelöster Schlüssel.', recommendation: 'Prüfe den Schlüssel und versuche es erneut.' },
@@ -26,6 +27,7 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_BUSY:            { message: 'Eine Prüfung läuft bereits.',                    recommendation: 'Bitte warten und dann erneut versuchen.' },
   E_FW_MISMATCH:     { message: 'Firmware-Version stimmt nicht überein.',         recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
   E_FW_FLASH:        { message: 'Firmware-Flash fehlgeschlagen.',                 recommendation: 'Trenne das Gerät, schließe es erneut an und versuche es erneut.' },
+  E_FORBIDDEN:       { message: 'Keine Berechtigung für diese Aktion.',           recommendation: 'Wende dich an den Administrator.' },
 };
 
 /** Returns the table entry for a code, or a generic fallback. */
