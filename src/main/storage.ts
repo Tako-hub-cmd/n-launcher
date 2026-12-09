@@ -82,14 +82,30 @@ export function saveSettings(s: Settings): void {
 
 // ── Build artifact cleanup ────────────────────────────────────────────────────
 
-/** Remove build subdirectories that no longer match the current build ID. */
+/** Remove build subdirectories that are neither the current build ID nor the newest one on disk.
+ *
+ * We keep the newest directory unconditionally because a freshly downloaded build may not yet
+ * be reflected in lastBuild (settings.json is written by the service after the download, so
+ * at startup lastBuild still names the previous build while the new one already sits on disk).
+ * Deleting by ID alone would remove it on every startup, causing an endless re-download loop.
+ */
 export function cleanOrphanedBuilds(currentBuildId: string | null): void {
-  // If we don't know the current build yet, don't delete anything.
   if (currentBuildId === null) return;
   try {
     if (!fs.existsSync(BUILDS_DIR)) return;
-    for (const entry of fs.readdirSync(BUILDS_DIR)) {
-      if (entry !== currentBuildId) {
+    const entries = fs.readdirSync(BUILDS_DIR);
+
+    let newestEntry: string | null = null;
+    let newestMtime = 0;
+    for (const entry of entries) {
+      try {
+        const mtime = fs.statSync(path.join(BUILDS_DIR, entry)).mtimeMs;
+        if (mtime > newestMtime) { newestMtime = mtime; newestEntry = entry; }
+      } catch { /* skip unreadable entries */ }
+    }
+
+    for (const entry of entries) {
+      if (entry !== currentBuildId && entry !== newestEntry) {
         fs.rmSync(path.join(BUILDS_DIR, entry), { recursive: true, force: true });
       }
     }

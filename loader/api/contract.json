@@ -168,11 +168,11 @@
     "E_TIMEOUT":         { "message": "Zeitüberschreitung.",                            "recommendation": "Prüfe deine Internetverbindung.",                                   "inline": false, "retryable": true  },
     "E_FW_MISMATCH":     { "message": "Firmware-Version stimmt nicht überein.",         "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": false },
     "E_FW_FLASH":        { "message": "Firmware-Flash fehlgeschlagen.",                 "recommendation": "Trenne das Gerät, schließe es erneut an und versuche es erneut.", "inline": false, "retryable": true  },
-    "E_BUSY":            { "message": "Eine Prüfung läuft bereits.",                    "recommendation": "Bitte warten und dann erneut versuchen.",                          "inline": false, "retryable": false },
+    "E_BUSY":            { "message": "Eine Prüfung läuft bereits.",                    "recommendation": "Bitte warten und dann erneut versuchen.",                          "inline": false, "retryable": true  },
     "E_NOT_IMPLEMENTED": { "message": "Funktion noch nicht implementiert.",              "recommendation": "Diese Funktion ist in der aktuellen Version noch nicht verfügbar.", "inline": false, "retryable": false }
   },
 
-  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_FW_FLASH"],
+  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_FW_FLASH", "E_BUSY"],
   "inline_license_errors": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
 
   "types": {

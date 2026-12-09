@@ -112,13 +112,14 @@ function readBackupVersion(backupDir: string): string | null {
 
 // ── Step timeout ──────────────────────────────────────────────────────────────
 
-const STEP_TIMEOUT_MS = 5_000;
+const STEP_TIMEOUT_MS  = 5_000;
+const FLASH_TIMEOUT_MS = 120_000;
 
-function timedStep<T>(p: Promise<T>): Promise<T> {
+function timedStep<T>(p: Promise<T>, ms = STEP_TIMEOUT_MS): Promise<T> {
   return Promise.race([
     p,
     new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('step-timeout')), STEP_TIMEOUT_MS)
+      setTimeout(() => reject(new Error('step-timeout')), ms)
     ),
   ]);
 }
@@ -203,7 +204,11 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
     onCheck(running('leechcore', LABELS.leechcore));
     let openResult: Result<void>;
     try { openResult = await timedStep(probe.open()); }
-    catch { onCheck(failing('leechcore', LABELS.leechcore, 'Zeitüberschreitung.')); return stepTimeout(LABELS.leechcore); }
+    catch {
+      try { await probe.close(); } catch { /* best effort — clean up stale handle before retry */ }
+      onCheck(failing('leechcore', LABELS.leechcore, 'Zeitüberschreitung.'));
+      return stepTimeout(LABELS.leechcore);
+    }
     if (!openResult.ok) { onCheck(failing('leechcore', LABELS.leechcore, openResult.error.message)); return openResult; }
     onCheck(passing('leechcore', LABELS.leechcore, 'LeechCore — Handle geöffnet'));
   } else {
@@ -281,7 +286,13 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
     onCheck({ id: 'firmware', label: LABELS.firmware,
       detail: `Firmware wird aktualisiert: ${currentVersion} → ${latestFirmwareVersion}…`, status: 'running' });
 
-    const flashResult = await probe.flash(latestPath); // no step timeout — flash can take >5 s
+    let flashResult: Result<void>;
+    try { flashResult = await timedStep(probe.flash(latestPath), FLASH_TIMEOUT_MS); }
+    catch {
+      try { await probe.reopen(); } catch { /* best effort */ }
+      onCheck(failing('firmware', LABELS.firmware, `Flash-Zeitüberschreitung (${FLASH_TIMEOUT_MS / 1000} s).`));
+      return { ok: false, error: { code: 'E_FW_FLASH', message: `Firmware-Flash hat zu lange gedauert (${FLASH_TIMEOUT_MS / 1000} s). Trenne das Gerät und versuche es erneut.` } };
+    }
 
     if (!flashResult.ok) {
       onCheck({ id: 'firmware', label: LABELS.firmware,
@@ -290,8 +301,15 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
       const backupBinPath = path.join(backupDir, 'firmware-backup.bin');
       const backupVersion = readBackupVersion(backupDir);
       if (fs.existsSync(backupBinPath)) {
-        const rollbackResult = await probe.flash(backupBinPath); // no timeout — rollback can take >5 s
-        await probe.reopen(); // best-effort: restore handle even on rollback failure
+        let rollbackResult: Result<void>;
+        try { rollbackResult = await timedStep(probe.flash(backupBinPath), FLASH_TIMEOUT_MS); }
+        catch {
+          try { await probe.reopen(); } catch { /* best effort */ }
+          onCheck(failing('firmware', LABELS.firmware, 'Rollback-Zeitüberschreitung — Gerät ggf. unbrauchbar.'));
+          return { ok: false, error: { code: 'E_FW_FLASH',
+            message: 'Rollback hat zu lange gedauert. Trenne das Gerät und wende dich an den Support.' } };
+        }
+        try { await probe.reopen(); } catch { /* best effort */ }
         if (!rollbackResult.ok) {
           onCheck(failing('firmware', LABELS.firmware,
             'Flash fehlgeschlagen. Rollback ebenfalls fehlgeschlagen — Gerät ggf. unbrauchbar.'));
@@ -303,7 +321,7 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
         return { ok: false, error: { code: 'E_FW_FLASH',
           message: `Firmware-Flash fehlgeschlagen. ${backupVersion ? `Rollback auf v${backupVersion} ausgeführt.` : 'Rollback ausgeführt.'}` } };
       } else {
-        await probe.reopen(); // best-effort: restore handle even without rollback
+        try { await probe.reopen(); } catch { /* best effort */ }
         onCheck(failing('firmware', LABELS.firmware,
           'Flash fehlgeschlagen. Kein Backup vorhanden — Rollback nicht möglich.'));
         return { ok: false, error: { code: 'E_FW_FLASH',
@@ -312,12 +330,14 @@ async function _runPreflight(opts: RunPreflightOptions): Promise<Result<void>> {
     }
 
     // Flash succeeded — reopen device before verification.
+    // A failure here is NOT a flash failure: the firmware is already written.
+    // E_FPGA_INIT signals that the device needs a reconnect/reinit cycle.
     let reopenResult: Result<void>;
     try { reopenResult = await timedStep(probe.reopen()); }
     catch { onCheck(failing('firmware', LABELS.firmware, 'Zeitüberschreitung beim Wiederöffnen des Geräts.')); return stepTimeout(LABELS.firmware); }
     if (!reopenResult.ok) {
       onCheck(failing('firmware', LABELS.firmware, `Flash erfolgreich, Gerät konnte nicht wieder geöffnet werden: ${reopenResult.error.message}`));
-      return { ok: false, error: { code: 'E_FW_FLASH', message: 'Reopen nach Flash fehlgeschlagen.' } };
+      return { ok: false, error: { code: 'E_FPGA_INIT', message: 'Gerät nach Flash nicht wieder erreichbar. Trenne es, schließe es erneut an und starte die Prüfung.' } };
     }
 
     // Verify version — re-read firmware to confirm device reports expected version.
