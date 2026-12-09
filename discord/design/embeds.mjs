@@ -65,6 +65,9 @@ export const TIERS = [
   { key: 'lifetime', label: 'Lifetime', span: 'unbegrenzt', emoji: 'nx_lifetime' },
 ];
 
+// Prices set by the owner on 2026-12-09.
+export const PRICES = { '1d': '3 €', '3d': '6 €', '1w': '10 €', '1m': '18 €', lifetime: '60 €' };
+
 // Splits embeds into messages within Discord's limits (10 embeds, 6000 characters per message).
 // The footer goes on the last embed of each message; header files only on the first message.
 export function pack(embeds, { files, area, content, components } = {}) {
@@ -266,8 +269,8 @@ function tickets() {
     title: 'Lizenz kaufen oder Hilfe bekommen',
     description: 'Drück auf **Ticket öffnen** und wähle, worum es geht. Es entsteht ein privater Thread, den nur du und das Team sehen. Pro Art ist ein Ticket gleichzeitig offen.',
     fields: [
-      ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${t.span}`, inline: true })),
-      { name: 'Preise', value: ch('download'), inline: true },
+      ...TIERS.map((t) => ({ name: t.label, value: `${e(t.emoji)} ${t.span} · **${PRICES[t.key]}**`, inline: true })),
+      { name: 'Verlängern', value: `${e('nx_licence')} weiterer Schlüssel`, inline: true },
       { name: 'So läuft der Kauf', value: lines(
         `**1** Ticket öffnen, **Lizenz kaufen** wählen und die Laufzeit nennen`,
         `**2** Bezahlung mit dem Team im Ticket klären`,
@@ -283,7 +286,7 @@ function tickets() {
   });
 }
 
-function download({ version = v('version'), released = v('released'), size = v('size'), sha256 = v('sha256'), url = v('download_url'), prices = {} } = {}) {
+function download({ version = v('version'), released = v('released'), size = v('size'), sha256 = v('sha256'), url = v('download_url'), prices = PRICES } = {}) {
   const price = (k) => prices[k] ?? v(`price_${k}`);
   return pack([
     {
