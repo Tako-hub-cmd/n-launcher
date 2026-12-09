@@ -1,0 +1,236 @@
+// Tickets: a private thread in TICKET_CHANNEL_ID per ticket. At most one open ticket per account and
+// kind (unique index idx_tickets_open), at most 3 new tickets per account and day. Every function
+// takes `now` (Unix s) explicitly.
+import { bot } from './discord-bot.js';
+import { TIERS } from './licence.js';
+import { appendAuditRaw } from './session.js';
+import type { Env } from '../types.js';
+
+export type TicketKind = 'lizenz' | 'support';
+export type TicketSource = 'launcher' | 'discord';
+export type OpenResult =
+  | { ok: true; url: string; created: boolean }
+  | { ok: false; code: 'E_RATE_LIMIT' | 'E_INTERNAL' };
+export type CloseResult = 'closed' | 'forbidden' | 'unknown';
+
+export const CLOSE_BUTTON_ID = 'ticket:close';
+export const DAILY_MAX = 3;
+
+const DAY_S = 86400;
+const STALE_S = 60;                 // a ticket still without thread after this was left half-created
+const WAIT_STEP_MS = 200;           // waiting for a concurrent creator: poll every 200 ms ...
+const WAIT_STEPS = 25;              // ... for at most 5 s
+const ARCHIVE_AFTER_MIN = 10080;    // 7 days of inactivity
+const NAME_MAX = 100;
+
+const INTERNAL = { ok: false, code: 'E_INTERNAL' } as const;
+
+interface OpenRow { id: number; thread_id: string | null; created_at: number }
+
+export function ticketsConfigured(env: Env): boolean {
+  return !!env.TICKET_CHANNEL_ID && !!env.TEAM_ROLE_ID;
+}
+
+export function ticketUrl(env: Env, threadId: string): string {
+  return `https://discord.com/channels/${env.GUILD_ID}/${threadId}`;
+}
+
+// '<kind>-<username>', lowercase, only [a-z0-9-], at most 100 characters; '<kind>-<discordId>' when
+// nothing of the username is left.
+export function threadName(kind: TicketKind, username: string, discordId: string): string {
+  const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  const user = clean(username);
+  return clean(`${kind}-${user || discordId}`.slice(0, NAME_MAX));
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+const isOk = (status: number) => status >= 200 && status < 300;
+
+// ---- open ------------------------------------------------------------------------------------
+
+export async function openTicket(
+  env: Env,
+  opts: { discordId: string; username: string; kind: TicketKind; source: TicketSource; now: number },
+): Promise<OpenResult> {
+  if (!ticketsConfigured(env)) return INTERNAL;
+
+  // At most one restart: after the open ticket turned out gone (thread deleted, half-created and
+  // stale, or closed meanwhile).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // Daily limit and "one open ticket per kind" in one statement: the unique index makes a second
+    // concurrent insert a no-op, and the count guard keeps the limit even across kinds.
+    const inserted = await env.DB.prepare(`
+      INSERT OR IGNORE INTO tickets (discord_id, kind, source, created_at)
+      SELECT ?, ?, ?, ?
+      WHERE (SELECT COUNT(*) FROM tickets WHERE discord_id = ? AND created_at > ?) < ?
+      RETURNING id
+    `).bind(
+      opts.discordId, opts.kind, opts.source, opts.now,
+      opts.discordId, opts.now - DAY_S, DAILY_MAX,
+    ).first<{ id: number }>();
+    if (inserted) return createThread(env, inserted.id, opts);
+
+    const open = await env.DB.prepare(
+      'SELECT id, thread_id, created_at FROM tickets WHERE discord_id = ? AND kind = ? AND closed_at IS NULL',
+    ).bind(opts.discordId, opts.kind).first<OpenRow>();
+    if (!open) {
+      const today = await env.DB.prepare('SELECT COUNT(*) AS n FROM tickets WHERE discord_id = ? AND created_at > ?')
+        .bind(opts.discordId, opts.now - DAY_S).first<number>('n');
+      if ((today ?? 0) >= DAILY_MAX) return { ok: false, code: 'E_RATE_LIMIT' };
+      continue;   // closed between the insert and the lookup
+    }
+
+    const reused = await reuse(env, open, opts.now);
+    if (reused !== 'gone') return reused;
+  }
+  return INTERNAL;
+}
+
+// The open ticket's link, or 'gone' after closing its record when its thread no longer exists.
+async function reuse(env: Env, open: OpenRow, now: number): Promise<OpenResult | 'gone'> {
+  if (open.thread_id === null) {
+    if (open.created_at < now - STALE_S) {
+      await env.DB.prepare('UPDATE tickets SET closed_at = ? WHERE id = ? AND thread_id IS NULL AND closed_at IS NULL')
+        .bind(now, open.id).run();
+      return 'gone';
+    }
+    // Another request is creating this ticket right now: wait for its thread.
+    const threadId = await waitForThread(env, open.id);
+    return threadId ? { ok: true, url: ticketUrl(env, threadId), created: false } : INTERNAL;
+  }
+
+  let status: number;
+  try {
+    status = (await bot(env, 'GET', `/channels/${open.thread_id}`)).status;
+  } catch (err) {
+    console.error(`ticket: thread check failed (${errorName(err)})`);
+    return INTERNAL;
+  }
+  if (status === 404) {
+    await env.DB.prepare('UPDATE tickets SET closed_at = ? WHERE id = ? AND closed_at IS NULL').bind(now, open.id).run();
+    return 'gone';
+  }
+  if (status !== 200) {
+    console.error(`ticket: thread check failed (${status})`);
+    return INTERNAL;
+  }
+  return { ok: true, url: ticketUrl(env, open.thread_id), created: false };
+}
+
+async function waitForThread(env: Env, ticketId: number): Promise<string | null> {
+  for (let i = 0; i < WAIT_STEPS; i++) {
+    await sleep(WAIT_STEP_MS);
+    const row = await env.DB.prepare('SELECT thread_id, closed_at FROM tickets WHERE id = ?')
+      .bind(ticketId).first<{ thread_id: string | null; closed_at: number | null }>();
+    if (!row || row.closed_at !== null) return null;   // the creator failed
+    if (row.thread_id) return row.thread_id;
+  }
+  return null;
+}
+
+// Thread, member, first message, then thread_id. Any Discord failure removes the record (and a
+// thread already created) and gives E_INTERNAL; Discord calls are never retried.
+async function createThread(
+  env: Env,
+  ticketId: number,
+  opts: { discordId: string; username: string; kind: TicketKind; source: TicketSource },
+): Promise<OpenResult> {
+  let threadId: string | null = null;
+  let step = 'create thread';
+  try {
+    const created = await bot(env, 'POST', `/channels/${env.TICKET_CHANNEL_ID}/threads`, {
+      name: threadName(opts.kind, opts.username, opts.discordId),
+      type: 12,                       // private thread
+      invitable: false,
+      auto_archive_duration: ARCHIVE_AFTER_MIN,
+    });
+    const id = (created.json as { id?: unknown } | null)?.id;
+    if (!isOk(created.status) || typeof id !== 'string') throw new DiscordStatus(created.status);
+    threadId = id;
+
+    step = 'add member';
+    const member = await bot(env, 'PUT', `/channels/${threadId}/thread-members/${opts.discordId}`);
+    if (!isOk(member.status)) throw new DiscordStatus(member.status);
+
+    step = 'first message';
+    const message = await bot(env, 'POST', `/channels/${threadId}/messages`, firstMessage(env, opts.kind, opts.discordId));
+    if (!isOk(message.status)) throw new DiscordStatus(message.status);
+
+    step = 'store thread';
+    await env.DB.prepare('UPDATE tickets SET thread_id = ? WHERE id = ?').bind(threadId, ticketId).run();
+  } catch (err) {
+    console.error(`ticket: ${step} failed (${err instanceof DiscordStatus ? err.status : errorName(err)})`);
+    await env.DB.prepare('DELETE FROM tickets WHERE id = ?').bind(ticketId).run();
+    if (threadId) await bot(env, 'DELETE', `/channels/${threadId}`).catch(() => undefined);
+    return INTERNAL;
+  }
+
+  await appendAuditRaw(env, opts.discordId, 'ticket_open', { kind: opts.kind, source: opts.source, thread_id: threadId });
+  return { ok: true, url: ticketUrl(env, threadId), created: true };
+}
+
+class DiscordStatus extends Error {
+  constructor(public readonly status: number) { super(`Discord status ${status}`); }
+}
+
+// Never the message: a network error may carry the URL.
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : 'unknown error';
+}
+
+const KIND_TEXT: Record<TicketKind, { title: string; ask: string }> = {
+  lizenz: {
+    title: 'Lizenz kaufen',
+    ask: `Nenne die gewünschte Laufzeit: ${Object.values(TIERS).map(t => t.label).join(', ')}. ` +
+      'Den Schlüssel bekommst du hier im Ticket und löst ihn im Launcher ein.',
+  },
+  support: {
+    title: 'Support',
+    ask: 'Nenne den Fehlercode und hänge das Log an. Tokens und Hardware-ID sind im Log geschwärzt.',
+  },
+};
+
+function firstMessage(env: Env, kind: TicketKind, discordId: string) {
+  const roles = [env.TEAM_ROLE_ID, env.ADMIN_ROLE_ID].filter(Boolean);
+  const text = KIND_TEXT[kind];
+  return {
+    content: [
+      roles.map(r => `<@&${r}>`).join(' '),
+      `**${text.title}** für <@${discordId}>`,
+      text.ask,
+      'Ist alles geklärt, schließt der Knopf unten das Ticket.',
+    ].join('\n'),
+    allowed_mentions: { roles, users: [discordId] },
+    components: [{
+      type: 1,
+      components: [{ type: 2, style: 4, label: 'Ticket schließen', custom_id: CLOSE_BUTTON_ID }],
+    }],
+  };
+}
+
+// ---- close -----------------------------------------------------------------------------------
+
+// Owner, Team and Admin may close. Archive and lock first, then the record: a failed archive throws
+// and leaves the ticket open, so a new click can try again.
+export async function closeTicket(
+  env: Env,
+  opts: { threadId: string; actorId: string; actorRoles: string[]; now: number },
+): Promise<CloseResult> {
+  const ticket = await env.DB.prepare('SELECT id, discord_id FROM tickets WHERE thread_id = ? AND closed_at IS NULL')
+    .bind(opts.threadId).first<{ id: number; discord_id: string }>();
+  if (!ticket) return 'unknown';
+
+  const staff = [env.TEAM_ROLE_ID, env.ADMIN_ROLE_ID].some(r => !!r && opts.actorRoles.includes(r));
+  if (opts.actorId !== ticket.discord_id && !staff) return 'forbidden';
+
+  const res = await bot(env, 'PATCH', `/channels/${opts.threadId}`, { archived: true, locked: true });
+  // 404: the thread is already gone; the record is closed all the same.
+  if (!isOk(res.status) && res.status !== 404) throw new DiscordStatus(res.status);
+
+  const closed = await env.DB.prepare('UPDATE tickets SET closed_at = ? WHERE id = ? AND closed_at IS NULL RETURNING id')
+    .bind(opts.now, ticket.id).first();
+  if (closed) {
+    await appendAuditRaw(env, ticket.discord_id, 'ticket_close', { thread_id: opts.threadId, actor: opts.actorId });
+  }
+  return 'closed';
+}

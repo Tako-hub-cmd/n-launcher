@@ -5,13 +5,13 @@ import { checkRateLimit } from '../lib/kv.js';
 import { appendAudit, getSession, tokenHashOf } from '../lib/session.js';
 import type { Env } from '../types.js';
 
-function extractBearer(request: Request): string | null {
+export function extractBearer(request: Request): string | null {
   const auth = request.headers.get('authorization');
   if (!auth?.startsWith('Bearer ')) return null;
   return auth.slice(7).trim() || null;
 }
 
-function clientIp(request: Request): string | null {
+export function clientIp(request: Request): string | null {
   return request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for') ?? null;
 }
 

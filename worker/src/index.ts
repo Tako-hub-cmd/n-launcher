@@ -4,6 +4,7 @@ import { handleInteraction } from './routes/interactions.js';
 import { handleRedeem } from './routes/licence.js';
 import { handleHealth } from './routes/health.js';
 import { handleValidate } from './routes/session.js';
+import { handleTicketRequest } from './routes/tickets.js';
 import type { Env } from './types.js';
 
 const CORS_HEADERS = {
@@ -40,6 +41,8 @@ export default {
         response = await handleValidate(request, env);
       } else if (pathname === '/licence/redeem' && method === 'POST') {
         response = await handleRedeem(request, env);
+      } else if (pathname === '/tickets' && method === 'POST') {
+        response = await handleTicketRequest(request, env);
       } else if (pathname === '/interactions' && method === 'POST') {
         response = await handleInteraction(request, env, ctx);
       } else {

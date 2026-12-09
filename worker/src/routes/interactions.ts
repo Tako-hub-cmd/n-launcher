@@ -1,6 +1,6 @@
 // POST /interactions: Discord sends slash commands and button clicks here.
 // Every request is signature-checked; every command is admin-checked on the server, whatever
-// Discord's command permissions say. All command replies are ephemeral.
+// Discord's command permissions say. All command replies are ephemeral. Buttons: routes/tickets.ts.
 import {
   actorOf, ephemeral, errorMessage, InteractionType, isAdmin, isFreshTimestamp, subcommandOf, verifyInteraction,
   type Interaction, type InteractionOption,
@@ -11,6 +11,7 @@ import {
 } from '../lib/licence.js';
 import { appendAuditRaw } from '../lib/session.js';
 import type { Env } from '../types.js';
+import { handleComponent } from './tickets.js';
 
 const MAX_KEYS = 10;
 const TEXT_MAX = 200;           // notiz, grund
@@ -41,8 +42,7 @@ export async function handleInteraction(request: Request, env: Env, ctx: Executi
     case InteractionType.COMMAND:
       return runCommand(interaction, env, now);
     case InteractionType.COMPONENT:
-      // Buttons: routed to handleComponent(interaction, env, ctx) once tickets exist.
-      return ephemeral('Unbekannte Aktion.');
+      return handleComponent(interaction, env, ctx);
     default:
       return new Response('unknown interaction type', { status: 400 });
   }

@@ -27,6 +27,7 @@ export interface Interaction {
   token?: string;
   application_id?: string;
   guild_id?: string;
+  channel_id?: string;
   data?: { name?: string; custom_id?: string; options?: InteractionOption[] };
   member?: { user?: InteractionUser; roles?: string[] };
   user?: InteractionUser;
@@ -63,9 +64,13 @@ export function isFreshTimestamp(timestamp: string, nowS: number): boolean {
   return Math.abs(nowS - Number(timestamp)) <= MAX_CLOCK_SKEW_S;
 }
 
-// Reply visible only to the caller; mentions in the text never ping anyone.
-export function ephemeral(content: string): Response {
-  return Response.json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } });
+// Reply visible only to the caller; mentions in the text never ping anyone. `components`: optional
+// message components (action rows with buttons).
+export function ephemeral(content: string, components?: unknown[]): Response {
+  return Response.json({
+    type: 4,
+    data: { content, flags: 64, allowed_mentions: { parse: [] }, ...(components ? { components } : {}) },
+  });
 }
 
 // Admin = the member's roles in this interaction contain ADMIN_ROLE_ID. No member (e.g. a DM) or
