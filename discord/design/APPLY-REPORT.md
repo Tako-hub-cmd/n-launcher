@@ -206,3 +206,101 @@ Der bestehende Ablauf-Test (alte Einrichtung, Ticket-Knopf, Warnungen) läuft un
   sonst entstehen wieder Text-Themen und Textbeiträge.
 - Die Server-Einstellungen aus dem Vorschlag macht das Skript nicht: Onboarding, Mitgliedschaftsanforderungen,
   AutoMod, Verifizierungsstufe und Systemnachrichten bleiben Handarbeit.
+
+## Nachbesserung nach dem Sicherheits-Review
+
+Stand: 2026-12-09. Commits: `a5678e8` (Kunde-Entscheidung), `6b2e286` (Werkzeug und Tests), `4e97d26` (README).
+`node --test discord/` ergibt 110 von 110, davon 20 in `discord/setup/setup.redesign.test.mjs`. Diese Fassung ersetzt
+die Punkte oben, wo sie sich widersprechen: Löschen läuft jetzt zuletzt, #chat ist offen, angeheftet wird über
+`/messages/pins/`. Weiterhin ist nichts gegen Discord gelaufen.
+
+Jede Nummer entspricht dem Review-Punkt. In Klammern steht der Test, der den Punkt abdeckt.
+
+**Kritisch**
+
+1. **Löschen erst zuletzt, nur bei fertigem Aufbau.** Die Reihenfolge ist jetzt Rollen, Emojis, Sticker, Kanäle,
+   Bilder, Beiträge, Löschen. Vor dem Löschen prüft ein Schritt anhand des Journals, ob er durchgelassen wird:
+   - Jede Kategorie und jeder Kanal des Aufbaus trägt `done: true`, mit der passenden ID.
+   - Jede Rolle hat eine ID.
+
+   Fehlt etwas, endet der Schritt mit „Löschen verweigert, nichts gelöscht. Noch nicht fertig: …" (✗, Exit 1). Dann
+   wird weder eine Sicherung geschrieben noch etwas gelöscht. Neue Rollen entstehen ohne `icon`; das Icon folgt als
+   eigener Schritt über `roleIconRun`. Ein Kanal, der schon passt, aber noch nicht im Journal steht, wird ohne
+   Discord-Aufruf vermerkt. `overwritesFor` verlangt eine Rolle nur noch, wenn es für sie eine Überschreibung setzt.
+   (Test: „a rejected Kunde role refuses every deletion; a rejected icon never costs the role")
+2. **Unklare Zuordnung wird nie gelöscht.** Haben mehrere Kanäle denselben Namen, landen alle Kandidaten unter „bleibt"
+   mit „einer von mehreren Kandidaten für …". `--force-delete` hebt das nicht auf.
+
+   `plainName` kennt jetzt auch `·` und `│` als Trenner. Ein Trenner schneidet aber nur ein Präfix ohne Buchstaben ab
+   (Emoji, Symbol oder Nummer wie `01・`). Damit bleibt `alt | regeln` als `alt-regeln` stehen und passt nicht zu #regeln.
+
+   Begründung: Eine falsche Übernahme benennt einen fremden Kanal um und vermischt seinen Verlauf. Zu wenige Treffer
+   kosten dagegen nur einen neu angelegten Kanal. Der alte Kanal steht dann im Plan auf der Löschliste und lässt sich mit
+   `--keep` oder einer ID aus der Umgebung retten. Alle anderen Folgen von Nicht-Buchstaben werden zu einem `-`.
+   (Tests: „plainName …", „matching …", „ambiguous candidates against the server …")
+3. **Ticket-Kanal und Threads.**
+   - `TICKET_CHANNEL_ID` kommt aus der Umgebung oder aus `[vars]` und `[env.prod.vars]` in `worker/wrangler.toml`
+     (derzeit leer). Dieser Kanal wird nie gelöscht.
+   - #tickets übernimmt jetzt auch jeden Namen mit „ticket". Bei mehreren Treffern greift die Regel aus Punkt 2.
+   - `GET /guilds/{id}/threads/active` wird gelesen. Ein Kanal mit aktiven Threads bleibt stehen, außer er ist in
+     `--force-delete` genannt. Sind die Threads nicht lesbar, bleiben alle Text-, Ankündigungs-, Foren- und
+     Medienkanäle stehen.
+   - Der Plan zählt Nachrichten in Text-, Ankündigungs-, Sprach- und Bühnenkanälen. Bei Foren und Medienkanälen zählt
+     er aktive und archivierte öffentliche Beiträge, dazu aktive Threads; sonst steht „Inhalt nicht gezählt".
+   - Die Sicherungsdatei enthält den gezählten Inhalt.
+
+   (Tests: „wrangler.toml …", „the worker ticket channel, active threads and forum posts …")
+4. **Zustand außerhalb des Repos.** Journal und Sicherungen liegen standardmäßig unter
+   `%USERPROFILE%\nexus-discord-state`; `NEXUS_SETUP_STATE_DIR` überschreibt das. Der Plan nennt den Pfad.
+   - `.gitignore` ignoriert `discord/setup/applied.json`, `applied.json.tmp`, `backup/` und `nexus-discord-state/`.
+   - Liegt noch ein Journal am alten Ort, liest der Plan es dort. `--apply` kopiert es samt `backup/` einmal an den
+     neuen Ort; die alten Dateien bleiben.
+   - Die README rät nicht mehr zum Committen, sondern dazu, den Ordner aufzuheben.
+
+   (Test: „state directory …", Pfad im Dry-Run-Test)
+
+**Wichtig**
+
+5. **Rollen-Hierarchie.** Eine Rolle auf oder über der höchsten Bot-Rolle wird nicht geändert, nicht umsortiert und
+   bekommt kein Icon, auch nicht mit Administrator. Dazu erscheint eine Warnung mit dem Hinweis, die Bot-Rolle
+   hochzuziehen. Die Neusortierung nimmt nur Rollen unter dem Bot.
+   (Test: „roles at or above the bot …")
+6. **Anheften:** `PUT /channels/{id}/messages/pins/{msg}`, nur mit „Nachrichten anheften" oder Administrator.
+   „Nachrichten verwalten" reicht nicht mehr; ohne das Recht wird mit einer Warnung nicht angeheftet. Die alte
+   Einrichtung nutzt denselben Pfad.
+   (Test: „pins need … ; announcements need the NEWS feature")
+7. **Ankündigungskanäle** brauchen die Funktion `NEWS`. Fehlt sie, bleiben #ankündigungen und #changelog Textkanäle,
+   mit Warnung. Das Forum braucht weiter `COMMUNITY`. (selber Test)
+8. **Discords eigene Kanäle.**
+   - System-, Regel-, Community-Updates-, Sicherheits- und AFK-Kanal werden nie gelöscht.
+   - Sie werden nie in einen für @everyone unsichtbaren Kanal übernommen. Der Community-Updates-Kanal wird darum nicht
+     mehr zu #log; #log wird neu angelegt.
+   - Ist der Systemnachrichten-Kanal (oder ein anderer davon) für @everyone unsichtbar, nennt der Plan ihn mit Namen.
+   - Standardkanäle des Onboardings und AutoMod-Meldekanäle werden gelesen und geschützt. Ist das nicht lesbar,
+     erscheint eine Warnung.
+
+   (Test: „Discord channels stay visible and undeleted …")
+9. **Kunde-Entscheidung.** Der Schalter `KUNDE_AUTO = false` steht in `discord/design/structure.mjs`. #chat und
+   #vorschläge geben @everyone `schreiben`; Kunde hat dort `lesen` wie in den anderen Kanälen und schreibt über
+   @everyone. Mit `true` gilt wieder die Kunde-only-Variante. Entscheidung 3 im Vorschlag, die Kanaltabelle und
+   `preview.html` sind angepasst.
+   (Tests: „overwrites …", Apply-Test)
+10. **Fremde Rechte bleiben.** Bei übernommenen Kanälen und Kategorien ersetzt das Skript nur die Überschreibungen für
+    @everyone, Kunde, Team, Admin und den Bot. Alle anderen werden zusammengeführt statt gelöscht. Der Plan nennt sie,
+    zum Beispiel „bleiben: Rechte für Rolle „Member", Mitglied 777".
+    (Test: „adopted channels keep foreign overwrites …")
+
+Außerdem nennt jeder Lauf vorab in einer Zeile, welche Schritte schreiben, zum Beispiel
+„Schreibende Schritte in diesem Lauf (höchstens): Rollen 9, Emojis 36, …, Löschen 4". Ohne `--apply` heißt die Zeile
+„Mit --apply schreibende Schritte". Reine Journal-Einträge zählen nicht mit.
+
+**Weiter offen**
+
+- Gegen das echte Discord ist weiterhin nichts geprüft. Unsicher sind vor allem:
+  - der Endpunkt `/messages/pins/`;
+  - die Lesbarkeit von Onboarding und AutoMod mit den Rechten des Bots;
+  - archivierte Forenbeiträge;
+  - multipart-PATCH und der Typwechsel Text→Ankündigung.
+- Weil das Löschen zuletzt läuft, stehen alte und neue Kanäle während eines Laufs kurz nebeneinander.
+- Archivierte Threads in Textkanälen werden nicht gezählt und gehen beim Löschen mit verloren. Die Sicherung nennt das.
+- Der Dry-Run-Befehl, den der Betreiber zuerst ausführt, bleibt `node discord/setup/setup.mjs --redesign --delete-old`.
