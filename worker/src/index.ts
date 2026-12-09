@@ -1,5 +1,6 @@
 import { apiError } from './errors.js';
 import { handleCallback, handleLogout, handleRefresh, handleStart } from './routes/auth.js';
+import { handleInteraction } from './routes/interactions.js';
 import { handleRedeem } from './routes/licence.js';
 import { handleHealth } from './routes/health.js';
 import { handleValidate } from './routes/session.js';
@@ -39,6 +40,8 @@ export default {
         response = await handleValidate(request, env);
       } else if (pathname === '/licence/redeem' && method === 'POST') {
         response = await handleRedeem(request, env);
+      } else if (pathname === '/interactions' && method === 'POST') {
+        response = await handleInteraction(request, env, ctx);
       } else {
         response = Response.json({ ok: false, error: { code: 'E_NOT_FOUND', message: 'Not found' } }, { status: 404 });
       }

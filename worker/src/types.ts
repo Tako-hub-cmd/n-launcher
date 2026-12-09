@@ -7,6 +7,9 @@ export interface Env {
   ADMIN_ROLE_ID:      string;
   RELEASE_CHANNEL_ID: string;
   DISCORD_INVITE:     string;
+  TEAM_ROLE_ID:       string;
+  TICKET_CHANNEL_ID:  string;
+  DISCORD_PUBLIC_KEY: string;   // Ed25519 public key (hex) for POST /interactions
   // Secrets (wrangler secret put)
   DISCORD_CLIENT_SECRET: string;
   DISCORD_BOT_TOKEN:     string;
