@@ -26,10 +26,17 @@ const csp = cspMatch?.[1] ?? '';
 check('CSP vorhanden', csp.length > 0);
 check('CSP ohne unsafe-*', !/unsafe-/.test(csp), csp);
 check("CSP default-src 'none'", /default-src 'none'/.test(csp));
-check('CSP connect-src = konfigurierter Host',
-  new RegExp(`connect-src https://${apiHost.replace(/\./g, '\\.')}(?:[; "]|$)`).test(csp), csp);
-check('CSP ohne unerwartete Fremd-Hosts',
-  !csp.split(';').filter(d => !d.trim().startsWith('connect-src')).some(d => /https?:|wss?:|\*/.test(d)),
+// connect-src must have EXACTLY one value: the configured host.
+// A second host (e.g. injected https://evil.com) would fail here.
+const connectSrcMatch = csp.match(/connect-src\s+([^;]+)/);
+const connectSrcValues = connectSrcMatch ? connectSrcMatch[1].trim().split(/\s+/) : [];
+check('CSP connect-src = genau der konfigurierte Host',
+  connectSrcValues.length === 1 && connectSrcValues[0] === `https://${apiHost}`,
+  csp);
+// No directive OTHER than connect-src may carry an HTTPS/WSS URL.
+const nonConnectDirectives = csp.split(';').filter(d => !d.trim().startsWith('connect-src'));
+check('CSP andere Direktiven ohne Fremd-Hosts',
+  !nonConnectDirectives.some(d => /https?:|wss?:|\*/.test(d)),
   csp);
 
 // HTML/CSS: nothing that would need an exception

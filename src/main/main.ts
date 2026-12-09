@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, session } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Flow } from './flow';
@@ -9,6 +10,18 @@ import networkConfig from '../../loader/api/network.json';
 
 // Only an unpackaged build is a dev build. No CLI flag can turn dev mode on in a shipped app.
 const isDev = !app.isPackaged;
+
+// In dev: writes to console. In prod: appends to the platform log file (DevTools are disabled there).
+function log(level: 'warn' | 'error', msg: string): void {
+  const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] ${msg}`;
+  if (isDev) {
+    console[level](line);
+  } else {
+    try {
+      fs.appendFileSync(path.join(app.getPath('logs'), 'n-launcher.log'), line + '\n');
+    } catch { /* logging must never crash the app */ }
+  }
+}
 
 // Transparent margin around the 1000×620 surface so the CSS shadow has room to render.
 const SHADOW = 12;
@@ -43,27 +56,32 @@ app.on('web-contents-created', (_e, contents) => {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 });
 
-function lockDownSession(apiHost: string): void {
+// allowedPort: '' = standard HTTPS port (443) only; set to e.g. '8787' for wrangler dev.
+function isApiUrl(url: string, apiHost: string, allowedPort: string): boolean {
+  try {
+    const u = new URL(url);
+    return (
+      u.protocol === 'https:' &&
+      u.hostname === apiHost &&
+      (u.port === '' || u.port === allowedPort)
+    );
+  } catch { return false; }
+}
+
+function lockDownSession(apiHost: string, allowedPort: string): void {
   const ses = session.defaultSession;
 
   ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
   ses.setDevicePermissionHandler(() => false);
 
-  // Allow only local files, DevTools, and HTTPS to the single configured API host.
-  // Every other destination is cancelled and logged.
-  // URL.hostname is used so port variations (:8787), missing paths, and userinfo
-  // are all handled correctly without false positives from prefix matching.
   ses.webRequest.onBeforeRequest((details, callback) => {
     const { url } = details;
-    let allowed = url.startsWith('file://') || url.startsWith('devtools://');
-    if (!allowed) {
-      try {
-        const parsed = new URL(url);
-        allowed = parsed.protocol === 'https:' && parsed.hostname === apiHost;
-      } catch { /* malformed URL — deny */ }
-    }
-    if (!allowed) console.warn(`[netz-sperre] blockiert: ${url}`);
+    const allowed =
+      url.startsWith('file://') ||
+      url.startsWith('devtools://') ||
+      isApiUrl(url, apiHost, allowedPort);
+    if (!allowed) log('warn', `[netz-sperre] blockiert: ${url}`);
     callback({ cancel: !allowed });
   });
 }
@@ -111,7 +129,7 @@ function createWindow(): BrowserWindow {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
-  lockDownSession(networkConfig.apiHost);
+  lockDownSession(networkConfig.apiHost, networkConfig.allowedPort);
 
   cleanOrphanedBuilds(loadSettings().lastBuild ?? null);
 

@@ -1,4 +1,5 @@
 {
-  "_comment": "Network policy. apiHost is the ONLY HTTPS destination the renderer and the main process may reach. Change this once — both the webRequest gate in main.ts and the CSP meta tag in index.html use this value via import.",
-  "apiHost": "api.placeholder.example"
+  "_comment": "Network policy. apiHost is the ONLY HTTPS destination the renderer and the main process may reach. Change this once — both the webRequest gate in main.ts and the CSP meta tag in index.html use this value via import. allowedPort: empty string = standard port (443) only; set to e.g. \"8787\" for local wrangler dev.",
+  "apiHost": "api.placeholder.example",
+  "allowedPort": ""
 }
