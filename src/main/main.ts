@@ -1,9 +1,9 @@
 import { app, BrowserWindow, Menu, session } from 'electron';
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Flow } from './flow';
 import { registerIpc } from './ipc';
+import { log } from './logger';
 import { devSamples, getScenario, mockService, setScenario } from '../mock/scenario';
 import { cleanOrphanedBuilds, loadSettings } from './storage';
 import networkConfig from '../../loader/api/network.json';
@@ -11,18 +11,13 @@ import networkConfig from '../../loader/api/network.json';
 // Only an unpackaged build is a dev build. No CLI flag can turn dev mode on in a shipped app.
 const isDev = !app.isPackaged;
 
-// In dev: writes to console. In prod: appends to the platform log file (DevTools are disabled there).
-// Usage: log('warn', 'netz-sperre', 'blockiert: %s', url)
-function log(level: 'warn' | 'error', ns: string, fmt: string, ...args: unknown[]): void {
-  let i = 0;
-  const msg = fmt.replace(/%s/g, () => String(args[i++] ?? ''));
-  const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] [${ns}] ${msg}`;
-  if (isDev) {
-    console[level](line);
-  } else {
-    try {
-      fs.appendFileSync(path.join(app.getPath('logs'), 'n-launcher.log'), line + '\n');
-    } catch { /* logging must never crash the app */ }
+// Strip query and fragment before logging a URL — query strings can carry signed tokens.
+function safeLogUrl(raw: string): string {
+  try {
+    const { origin, pathname } = new URL(raw);
+    return origin + pathname;
+  } catch {
+    return raw.slice(0, 200);
   }
 }
 
@@ -83,7 +78,7 @@ function lockDownSession(apiHost: string, allowedPort: string): void {
       url.startsWith('file://') ||
       url.startsWith('devtools://') ||
       isApiUrl(url, apiHost, allowedPort);
-    if (!allowed) log('warn', 'netz-sperre', 'blockiert: %s', url);
+    if (!allowed) log('warn', 'netz-sperre: blockiert', { url: safeLogUrl(url) });
     callback({ cancel: !allowed });
   });
 }

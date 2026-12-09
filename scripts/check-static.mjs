@@ -70,8 +70,8 @@ for (const [flag, val] of [
 check('main.ts: will-navigate blockiert', /will-navigate/.test(mainSrc));
 check('main.ts: setWindowOpenHandler deny', /setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/.test(mainSrc));
 check('main.ts: Netzwerksperre', /onBeforeRequest/.test(mainSrc));
-check('main.ts: URL-Parsing (new URL statt startsWith)', /new URL\(url\)/.test(mainSrc));
-check('main.ts: hostname-Prüfung', /\.hostname\s*===\s*apiHost/.test(mainSrc));
+check('main.ts: URL-Parsing statt Präfix', /new URL\(url\)/.test(mainSrc));
+check('main.ts: hostname-Vergleich', /hostname === apiHost/.test(mainSrc));
 
 let failed = 0;
 for (const r of results) {
