@@ -1,49 +1,48 @@
-import { C, FONT, svg, nLogo, starfield, glow, redCut } from './style.mjs';
+import { C, FONT, svg, nLogo, cutExtension, N_ASPECT, starfield, glow } from './style.mjs';
 import { makeGlyphs } from './glyphs.mjs';
-
-const TAN12 = Math.tan((12 * Math.PI) / 180);
-const nWidth = (size) => size * (1 + TAN12);
 
 // Shared star seed: icon and banner use the same sky so they read as one set.
 const SKY_SEED = 11;
 
+// Mark centred on (cx, cy) at a given width; returns the args nLogo/cutExtension take.
+const place = (cx, cy, width) => {
+  const size = width / N_ASPECT;
+  return { x: cx - width / 2, y: cy - size / 2, size };
+};
+
 export function serverIcon() {
-  const W = 512, size = 210;
-  const x = W / 2 - nWidth(size) / 2, y = W / 2 - size / 2;
+  const W = 512, at = place(256, 262, 350);
   return svg(W, W,
     `<rect width="${W}" height="${W}" fill="${C.bg}"/>`
-    + starfield({ w: W, h: W, count: 150, seed: SKY_SEED, maxR: 1.6, avoid: { x: 256, y: 256, r: 120 } })
+    + starfield({ w: W, h: W, count: 150, seed: SKY_SEED, maxR: 1.6, avoid: { x: 256, y: 256, r: 150 } })
     + glow({ id: 'g', cx: 256, cy: 262, r: 235, strength: 0.42 })
-    + nLogo({ x, y, size }));
+    + cutExtension({ ...at, up: 200, down: 200 })
+    + nLogo(at));
 }
 
 export function banner() {
-  const W = 960, H = 540, size = 210;
-  const lx = 92, ly = H / 2 - size / 2;
-  // Red cut runs parallel to the N's 12deg slant, between mark and wordmark.
-  const cutBottom = 392;
+  const W = 960, H = 540, at = place(250, H / 2, 350);
   return svg(W, H,
     `<rect width="${W}" height="${H}" fill="${C.bg}"/>`
-    + starfield({ w: W, h: H, count: 280, seed: SKY_SEED, maxR: 1.5, avoid: { x: 210, y: 270, r: 150 } })
-    + glow({ id: 'g', cx: lx + nWidth(size) / 2, cy: H / 2 + 6, r: 270, strength: 0.4 })
-    + nLogo({ x: W - 250, y: H - 190, size: 230, fill: 'none', stroke: C.line, sw: 2, opacity: 0.09 })
-    + redCut({ x1: cutBottom, y1: H, x2: cutBottom + H * TAN12, y2: 0 })
-    + nLogo({ x: lx, y: ly, size })
-    + `<text x="688" y="${H / 2 + 38}" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="108" letter-spacing="12" fill="${C.line}">NEXUS</text>`);
+    + starfield({ w: W, h: H, count: 280, seed: SKY_SEED, maxR: 1.5, avoid: { x: 250, y: 270, r: 170 } })
+    + glow({ id: 'g', cx: 250, cy: H / 2 + 6, r: 270, strength: 0.4 })
+    + nLogo({ x: W - 236, y: H - 152, size: 170, fill: 'none', stroke: C.line, sw: 2, opacity: 0.1 })
+    + cutExtension({ ...at, up: 400, down: 400 })
+    + nLogo(at)
+    + `<text x="700" y="${H / 2 + 38}" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="104" letter-spacing="12" fill="${C.line}">NEXUS</text>`);
 }
 
 export function splash() {
-  const W = 1920, H = 1080, size = 230;
-  const cx = 420, cy = H / 2;
+  const W = 1920, H = 1080, cx = 420, cy = H / 2, at = place(cx, cy - 20, 380);
   // Invite card sits in the centre of this image, so the composition lives at the edges.
   return svg(W, H,
     `<rect width="${W}" height="${H}" fill="${C.bg}"/>`
-    + starfield({ w: W, h: H, count: 380, seed: SKY_SEED, maxR: 1.3, avoid: { x: cx, y: cy, r: 190 } })
+    + starfield({ w: W, h: H, count: 380, seed: SKY_SEED, maxR: 1.3, avoid: { x: cx, y: cy, r: 200 } })
     + glow({ id: 'g', cx, cy: cy + 8, r: 330, strength: 0.32 })
-    + nLogo({ x: W - 560, y: H - 470, size: 560, fill: 'none', stroke: C.line, sw: 2, opacity: 0.06 })
-    + redCut({ x1: 640, y1: H, x2: 640 + H * TAN12, y2: 0, opacity: 0.85 })
-    + nLogo({ x: cx - nWidth(size) / 2, y: cy - size / 2, size })
-    + `<text x="${cx}" y="${cy + size / 2 + 86}" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="34" letter-spacing="16" fill="${C.muted}">NEXUS</text>`);
+    + nLogo({ x: W - 520, y: H - 330, size: 360, fill: 'none', stroke: C.line, sw: 2, opacity: 0.06 })
+    + cutExtension({ ...at, up: 160, down: 160, opacity: 0.7 })
+    + nLogo(at)
+    + `<text x="${cx}" y="${cy + at.size / 2 + 90}" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="34" letter-spacing="16" fill="${C.muted}">NEXUS</text>`);
 }
 
 // Role icons and emojis: the glyph grid scaled to the output size.
@@ -71,9 +70,8 @@ export function stickers() {
   const missingBadge = `<circle cx="19" cy="5.5" r="4.2" fill="${C.bg}" stroke="${C.accent}" stroke-width="${STICKER_SW}"/>`
     + `<path d="M17.4 3.9l3.2 3.2M20.6 3.9l-3.2 3.2" stroke="${C.accent}" stroke-width="${STICKER_SW}" stroke-linecap="round"/>`;
 
-  const logoSize = 132;
   return {
-    logo: plate(nLogo({ x: 160 - nWidth(logoSize) / 2, y: 58, size: logoSize }), 'NEXUS'),
+    logo: plate(nLogo(place(160, 124, 196)), 'NEXUS'),
     laeuft: plate(motif(g.status + redDot(21.5, 12)), 'LÄUFT'),
     karte_fehlt: plate(motif(`<g opacity="0.45">${g.dma}</g>` + missingBadge), 'KARTE FEHLT', 27),
     update: plate(motif(g.refresh + redDot(12, 12)), 'UPDATE'),
