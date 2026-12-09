@@ -205,7 +205,7 @@
       "license": { "text": "string", "error": "string — empty when no error" },
       "preflight": { "text": "string", "checks": "$PreflightCheck[]", "failed": "boolean" },
       "download": "$DownloadProgress & { text: string }",
-      "ready": { "text": "string", "expiresInDays": "number" },
+      "ready": { "text": "string", "expiresInDays": "number | null (null = Lifetime)" },
       "error": "$ErrorView | null",
       "dev": { "enabled": "boolean", "scenario": "ScenarioName" }
     },

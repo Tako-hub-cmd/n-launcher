@@ -367,6 +367,27 @@ test('flow: requestLicence runs once at a time and reports the outcome', async (
   assert.equal(s.screen, 'license');
 });
 
+test('flow: expired session during redeem or ticket request leads back to login', async () => {
+  const expired = async () => ({ ok: false, error: { code: 'E_TOKEN_EXPIRED', message: 'Sitzung abgelaufen.' } });
+  const view = { code: 'E_TOKEN_EXPIRED', message: 'Sitzung abgelaufen.', canRetry: false, canGoBack: true };
+
+  let flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, { redeem: expired }));
+  await until(flow, x => x.screen === 'license');
+  await flow.redeem('ABCD-EFGH-JKMN');
+  assert.deepEqual(flow.getState().error, view, 'redeem');
+  assert.equal(flow.getState().screen, 'error', 'redeem');
+  flow.errorBack();
+  assert.equal(flow.getState().screen, 'login', 'redeem: back goes to login');
+
+  flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, { requestLicence: expired }));
+  await until(flow, x => x.screen === 'license');
+  assert.equal(await flow.requestLicence(), null);
+  assert.deepEqual(flow.getState().error, view, 'requestLicence');
+  assert.equal(flow.getState().screen, 'error', 'requestLicence');
+  flow.errorBack();
+  assert.equal(flow.getState().screen, 'login', 'requestLicence: back goes to login');
+});
+
 test('flow: requestLicence never reports success for a non-Discord URL', async () => {
   let url;
   const flow = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, {

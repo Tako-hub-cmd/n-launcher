@@ -242,7 +242,11 @@ export class Flow {
     // A URL outside the allowlist is never opened, so it must not be reported as opened.
     if (r.ok && !isAllowedExternalUrl(r.value.url)) r = { ok: false as const, error: errorFor('E_INTERNAL') };
     if (!r.ok) {
-      this.set({ busy: false, license: { text: '', error: `${r.error.code} · ${r.error.message}` } });
+      if (r.error.code === 'E_TOKEN_EXPIRED') {
+        this.showError(r.error, null, () => this.toLogin());
+      } else {
+        this.set({ busy: false, license: { text: '', error: `${r.error.code} · ${r.error.message}` } });
+      }
       return null;
     }
     this.set({ busy: false, license: { text: 'Ticket in Discord geöffnet.', error: '' } });
@@ -276,7 +280,10 @@ export class Flow {
     }
     if (!this.alive(t)) return;
     if (!r.ok) {
-      if (INLINE_LICENSE_ERRORS.includes(r.error.code)) {
+      if (r.error.code === 'E_TOKEN_EXPIRED') {
+        // The session is gone: only a new login helps, so "Zurück" must lead there.
+        this.showError(r.error, null, () => this.toLogin());
+      } else if (INLINE_LICENSE_ERRORS.includes(r.error.code)) {
         this.set({ busy: false, license: { text: 'Prüfung abgeschlossen.', error: `${r.error.code} · ${r.error.message}` } });
       } else {
         this.showError(r.error, null, () => this.toLicense());
