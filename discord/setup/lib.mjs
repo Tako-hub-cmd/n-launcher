@@ -1,0 +1,226 @@
+// Pure helpers for setup.mjs. No network, no filesystem: everything here is unit-tested.
+
+export const EXPECTED_GUILD_ID = '1560633581502599311';
+export const ADMIN_ROLE_ID = '1570896411468243171';
+export const RELEASE_CHANNEL_ID = '1570896476517699674';
+export const DISCORD_INVITE = 'u9a7gHQYnH';
+
+export const EMOJI_NAMES = [
+  'ok', 'fail', 'warn', 'info', 'key', 'licence', 'device', 'firmware', 'dma',
+  'loader', 'download', 'changelog', 'status', 'faq', 'rules', 'ticket', 'support', 'log',
+  'esp', 'aimbot', 'radar', 'chest', 'patch', 'ban', 'unban', 'arrow',
+].map((n) => `nx_${n}`);
+
+export const STICKERS = [
+  { file: 'logo',        name: 'Nexus',       tags: '🔴', description: 'Nexus-Logo' },
+  { file: 'laeuft',      name: 'Läuft',       tags: '✅', description: 'Alles läuft' },
+  { file: 'karte_fehlt', name: 'Karte fehlt', tags: '❌', description: 'DMA-Karte nicht gefunden' },
+  { file: 'update',      name: 'Update',      tags: '🔄', description: 'Neues Update verfügbar' },
+  { file: 'support',     name: 'Support',     tags: '🎧', description: 'Support kontaktieren' },
+];
+
+export const ROLE_ICONS = [
+  { file: 'role_admin',  label: 'Admin',  match: (r) => r.id === ADMIN_ROLE_ID },
+  { file: 'role_team',   label: 'Team',   match: (r) => /^team$/i.test(r.name) },
+  { file: 'role_tester', label: 'Tester', match: (r) => /tester/i.test(r.name) },
+];
+
+export const IMAGES = [
+  { key: 'icon',   file: 'server/icon.png',   cdn: 'icons',    feature: null },
+  { key: 'banner', file: 'server/banner.png', cdn: 'banners',  feature: 'BANNER' },
+  { key: 'splash', file: 'server/splash.png', cdn: 'splashes', feature: 'INVITE_SPLASH' },
+];
+
+export const CATEGORIES = ['images', 'emojis', 'stickers', 'roles', 'topics', 'posts'];
+
+// --- asset checks -------------------------------------------------------------
+
+const KB = 1024;
+export const ASSET_LIMITS = {
+  emoji:   { max: [128, 128], square: true, maxBytes: 256 * KB },
+  sticker: { exact: [320, 320], maxBytes: 512 * KB },
+  role:    { min: [64, 64], square: true, maxBytes: 256 * KB },
+  icon:    { min: [512, 512], square: true, maxBytes: 10 * KB * KB },
+  banner:  { min: [960, 540], ratio: 16 / 9, maxBytes: 10 * KB * KB },
+  splash:  { min: [1920, 1080], ratio: 16 / 9, maxBytes: 10 * KB * KB },
+};
+
+export function assetList() {
+  return [
+    ...IMAGES.map((i) => ({ file: i.file, kind: i.key })),
+    ...EMOJI_NAMES.map((n) => ({ file: `emoji/${n}.png`, kind: 'emoji' })),
+    ...STICKERS.map((s) => ({ file: `stickers/${s.file}.png`, kind: 'sticker' })),
+    ...ROLE_ICONS.map((r) => ({ file: `roles/${r.file}.png`, kind: 'role' })),
+  ];
+}
+
+const PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+
+export function readPngSize(buf) {
+  if (buf.length < 24 || PNG_SIG.some((b, i) => buf[i] !== b) || buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+// Returns a list of problems; empty means the file meets Discord's limits.
+export function checkAsset(buf, kind) {
+  const rule = ASSET_LIMITS[kind];
+  const size = readPngSize(buf);
+  if (!size) return ['keine gültige PNG-Datei'];
+  const { width: w, height: h } = size;
+  const out = [];
+  if (rule.exact && (w !== rule.exact[0] || h !== rule.exact[1])) out.push(`${w}×${h}, verlangt genau ${rule.exact.join('×')}`);
+  if (rule.max && (w > rule.max[0] || h > rule.max[1])) out.push(`${w}×${h}, erlaubt höchstens ${rule.max.join('×')}`);
+  if (rule.min && (w < rule.min[0] || h < rule.min[1])) out.push(`${w}×${h}, verlangt mindestens ${rule.min.join('×')}`);
+  if (rule.square && w !== h) out.push(`${w}×${h} ist nicht quadratisch`);
+  if (rule.ratio && Math.abs(w / h - rule.ratio) > 0.01) out.push(`${w}×${h} ist nicht 16:9`);
+  if (buf.length > rule.maxBytes) out.push(`${(buf.length / KB).toFixed(1)} KB, erlaubt ${(rule.maxBytes / KB).toFixed(0)} KB`);
+  return out;
+}
+
+export class AssetError extends Error {
+  constructor(problems) {
+    super('E_ASSET_SIZE\n' + problems.map((p) => `  ${p.file}: ${p.problems.join('; ')}`).join('\n'));
+    this.code = 'E_ASSET_SIZE';
+    this.problems = problems;
+  }
+}
+
+// readFile: (relPath) => Buffer | null (null = missing). Throws AssetError on any problem.
+export function validateAssets(readFile) {
+  const problems = [];
+  for (const a of assetList()) {
+    const buf = readFile(a.file);
+    const p = buf ? checkAsset(buf, a.kind) : ['Datei fehlt'];
+    if (p.length) problems.push({ file: a.file, problems: p });
+  }
+  for (const n of EMOJI_NAMES) {
+    if (!/^[a-z_]{2,32}$/.test(n)) problems.push({ file: `emoji/${n}.png`, problems: ['Name nicht 2–32 Zeichen a–z und _'] });
+  }
+  if (problems.length) throw new AssetError(problems);
+}
+
+// --- channels -----------------------------------------------------------------
+
+// Channel name -> emoji. First match wins; unmatched channels stay without an emoji on purpose.
+const CHANNEL_RULES = [
+  [/regel|rules/, 'rules'],
+  [/faq/, 'faq'],
+  [/^(logs?|diagnose|error-?logs?|fehler-?logs?)$/, 'log'],
+  [/fehlercode|error-?codes?/, 'fail'],
+  [/status/, 'status'],
+  [/changelog|release|updates?$/, 'changelog'],
+  [/download/, 'download'],
+  [/ticket/, 'ticket'],
+  [/support|hilfe|help/, 'support'],
+  [/loader|launcher/, 'loader'],
+  [/einl[oö]s|redeem|schl[uü]ssel/, 'key'],
+  [/lizenz|licen[cs]e/, 'licence'],
+  [/firmware/, 'firmware'],
+  [/dma|hardware/, 'dma'],
+  [/patch/, 'patch'],
+  [/ank[uü]ndig|announce|news/, 'info'],
+];
+
+export function emojiForChannel(ch) {
+  if (ch.id === RELEASE_CHANNEL_ID) return 'nx_changelog';
+  const name = ch.name.toLowerCase();
+  for (const [re, key] of CHANNEL_RULES) if (re.test(name)) return `nx_${key}`;
+  return null;
+}
+
+const TEXT_TYPES = [0, 5];
+const byPosition = (a, b) => a.position - b.position;
+
+// Picks one channel: explicit ID first, then an exact name, then a pattern that must match
+// exactly one channel. Never guesses between several candidates.
+export function resolveChannel(channels, { label, envId, exact = [], pattern = null }) {
+  if (envId) {
+    const c = channels.find((x) => x.id === envId);
+    if (!c) throw new Error(`${label}: Kanal-ID ${envId} gibt es auf diesem Server nicht`);
+    return { channel: c, how: 'per ID aus der Umgebung' };
+  }
+  const text = channels.filter((c) => TEXT_TYPES.includes(c.type)).sort(byPosition);
+  for (const n of exact) {
+    const c = text.find((x) => x.name.toLowerCase() === n);
+    if (c) return { channel: c, how: `Name „${n}"` };
+  }
+  if (pattern) {
+    const hits = text.filter((x) => pattern.test(x.name.toLowerCase()));
+    if (hits.length === 1) return { channel: hits[0], how: 'Namensmuster' };
+    if (hits.length > 1) return { channel: null, how: `mehrdeutig (${hits.map((h) => '#' + h.name).join(', ')}), ID setzen` };
+  }
+  return { channel: null, how: 'nicht gefunden' };
+}
+
+// --- emoji tags and topics ------------------------------------------------------
+
+// Resolvable custom emoji tag, or null. Never falls back to a :shortcode:, which does not render.
+export function emojiTag(name, map) {
+  const id = map.get(name);
+  return id ? `<:${name}:${id}>` : null;
+}
+
+// Topic keeps the existing text; a leading nx_ emoji is replaced, otherwise prepended.
+export function topicWith(existing, tag) {
+  const rest = (existing ?? '').replace(/^\s*(<:nx_[a-z_]+:\d+>|:nx_[a-z_]+:)\s*/, '').trim();
+  return (rest ? `${tag} ${rest}` : tag).slice(0, 1024);
+}
+
+// --- messages -------------------------------------------------------------------
+
+export const MESSAGE_LIMIT = 1900;
+
+// Packs whole blocks into messages of at most `limit` characters. A block is never split.
+export function chunkBlocks(header, blocks, { limit = MESSAGE_LIMIT, sep = '\n' } = {}) {
+  const chunks = [];
+  let cur = header;
+  for (const b of blocks) {
+    if (b.length > limit) throw new Error(`Block länger als ${limit} Zeichen: ${b.slice(0, 40)}…`);
+    const next = cur ? `${cur}${sep}${b}` : b;
+    if (next.length > limit) { chunks.push(cur); cur = b; } else cur = next;
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+// --- slots ------------------------------------------------------------------------
+
+export function slotPlan(wanted, existing, used, limit) {
+  const exists = [], create = [], noSlot = [];
+  let free = limit - used;
+  for (const n of wanted) {
+    if (existing.has(n)) exists.push(n);
+    else if (free > 0) { create.push(n); free--; }
+    else noSlot.push(n);
+  }
+  return { exists, create, noSlot };
+}
+
+export const EMOJI_SLOTS = [50, 100, 150, 250];
+export const STICKER_SLOTS = [5, 15, 30, 60];
+
+// --- http -------------------------------------------------------------------------
+
+export const auditReason = (text) => encodeURIComponent(text);
+export const isRetryableStatus = (status) => [500, 502, 503, 504].includes(status);
+
+export function parseArgs(argv) {
+  const has = (f) => argv.includes(f);
+  const onlyArg = argv.find((a) => a.startsWith('--only'));
+  let only = null;
+  if (onlyArg) {
+    const raw = onlyArg.includes('=') ? onlyArg.split('=')[1] : argv[argv.indexOf(onlyArg) + 1];
+    only = (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const bad = only.filter((c) => !CATEGORIES.includes(c));
+    if (!only.length || bad.length) throw new Error(`--only erwartet ${CATEGORIES.join('|')}, bekam „${raw ?? ''}"`);
+  }
+  // Posts only on request when setting up; a rollback covers everything unless narrowed.
+  const cats = only ?? CATEGORIES.filter((c) => c !== 'posts' || has('--post') || has('--rollback'));
+  return {
+    apply: has('--apply'),
+    rollback: has('--rollback'),
+    forceGuild: has('--force-guild'),
+    showContent: has('--show-content'),
+    cats: new Set(cats),
+  };
+}

@@ -1,251 +1,407 @@
-// Nexus server setup via the Discord API.
+// Nexus server setup via the Discord API. See discord/assets/README.md for usage.
 //
-//   $env:DISCORD_BOT_TOKEN = '<bot token>'
-//   node discord/setup/setup.mjs                 # plan only, changes nothing
-//   node discord/setup/setup.mjs --apply         # icon, banner, splash, emojis, stickers, role icons, channel topics
-//   node discord/setup/setup.mjs --apply --post-fehlercodes   # additionally posts the error code list
+//   node discord/setup/setup.mjs [--only images,emojis,stickers,roles,topics,posts] [--post]
+//                                [--apply] [--rollback] [--show-content] [--force-guild]
 //
-// Idempotent: emojis and stickers that already exist by name are skipped.
-import { readFile } from 'node:fs/promises';
+// Without --apply nothing is changed. Every change is recorded in discord/setup/applied.json.
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  EXPECTED_GUILD_ID, EMOJI_NAMES, STICKERS, ROLE_ICONS, IMAGES, EMOJI_SLOTS, STICKER_SLOTS,
+  validateAssets, AssetError, emojiForChannel, resolveChannel, emojiTag, topicWith,
+  slotPlan, auditReason, isRetryableStatus, parseArgs,
+} from './lib.mjs';
+import { POSTS, buildPost } from './content.mjs';
+import { emptyJournal, loadJournal, saveJournal, journalIsEmpty } from './journal.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXPORT = join(HERE, '..', 'assets', 'export');
 const CONTRACT = join(HERE, '..', '..', 'loader', 'api', 'contract.json');
+const STATE_DIR = process.env.NEXUS_SETUP_STATE_DIR ?? HERE;
+const JOURNAL = join(STATE_DIR, 'applied.json');
+const BACKUP = join(STATE_DIR, 'backup');
 const API = 'https://discord.com/api/v10';
-
-const GUILD_ID = process.env.GUILD_ID ?? '1560633581502599311';
-const ADMIN_ROLE_ID = '1570896411468243171';
-const RELEASE_CHANNEL_ID = '1570896476517699674';
-
-export const EMOJI_NAMES = [
-  'ok', 'fail', 'warn', 'info', 'key', 'licence', 'device', 'firmware', 'dma',
-  'loader', 'download', 'changelog', 'status', 'faq', 'rules', 'ticket', 'support', 'log',
-  'esp', 'aimbot', 'radar', 'chest', 'patch', 'ban', 'unban', 'arrow',
-].map((n) => `nx_${n}`);
-
-const STICKERS = [
-  { file: 'logo',        name: 'Nexus',       tags: '🔴', description: 'Nexus-Logo' },
-  { file: 'laeuft',      name: 'Läuft',       tags: '✅', description: 'Alles läuft' },
-  { file: 'karte_fehlt', name: 'Karte fehlt', tags: '❌', description: 'DMA-Karte nicht gefunden' },
-  { file: 'update',      name: 'Update',      tags: '🔄', description: 'Neues Update verfügbar' },
-  { file: 'support',     name: 'Support',     tags: '🎧', description: 'Support kontaktieren' },
-];
-
-const ROLE_ICONS = [
-  { file: 'role_admin',  match: (r) => r.id === ADMIN_ROLE_ID, label: 'Admin' },
-  { file: 'role_team',   match: (r) => /^team$/i.test(r.name), label: 'Team' },
-  { file: 'role_tester', match: (r) => /tester/i.test(r.name), label: 'Tester' },
-];
-
-// Channel name -> emoji. First match wins; unmatched channels stay without an emoji on purpose.
-const CHANNEL_RULES = [
-  [/regel|rules/, 'rules'],
-  [/faq/, 'faq'],
-  [/fehler|error/, 'fail'],
-  [/status/, 'status'],
-  [/changelog|release|updates?$/, 'changelog'],
-  [/download/, 'download'],
-  [/ticket/, 'ticket'],
-  [/support|hilfe|help/, 'support'],
-  [/^(logs?|diagnose)$/, 'log'],
-  [/loader|launcher/, 'loader'],
-  [/einl[oö]s|redeem|schl[uü]ssel/, 'key'],
-  [/lizenz|licen[cs]e/, 'licence'],
-  [/firmware/, 'firmware'],
-  [/dma|hardware/, 'dma'],
-  [/patch/, 'patch'],
-  [/ank[uü]ndig|announce|news/, 'info'],
-];
-
-export function emojiForChannel(ch) {
-  if (ch.id === RELEASE_CHANNEL_ID) return 'nx_changelog';
-  const name = ch.name.toLowerCase();
-  for (const [re, key] of CHANNEL_RULES) if (re.test(name)) return `nx_${key}`;
-  return null;
-}
+const CDN = 'https://cdn.discordapp.com';
 
 const PERM = {
   ADMINISTRATOR: 1n << 3n,
   MANAGE_CHANNELS: 1n << 4n,
   MANAGE_GUILD: 1n << 5n,
+  SEND_MESSAGES: 1n << 11n,
+  MANAGE_MESSAGES: 1n << 13n,
+  READ_MESSAGE_HISTORY: 1n << 16n,
   MANAGE_ROLES: 1n << 28n,
   MANAGE_GUILD_EXPRESSIONS: 1n << 30n,
   CREATE_GUILD_EXPRESSIONS: 1n << 43n,
+  PIN_MESSAGES: 1n << 51n,
 };
 
+const IMAGE_LABEL = { icon: 'Server-Icon', banner: 'Banner', splash: 'Einladungs-Hintergrund' };
+const IMAGE_TIER = { banner: 2, splash: 1 };
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fail = (msg) => { console.error(msg); process.exit(1); };
+const dataUri = (buf) => `data:image/png;base64,${buf.toString('base64')}`;
+const readAsset = (rel) => (existsSync(join(EXPORT, rel)) ? readFileSync(join(EXPORT, rel)) : null);
+
+class ApiError extends Error {
+  constructor(method, path, status, text) {
+    super(`${method} ${path} -> ${status} ${text.slice(0, 300)}`);
+    this.status = status;
+  }
+}
 
 function makeApi(token) {
+  const reason = auditReason('Nexus Server-Setup');
   return async function api(method, path, body, form) {
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const headers = { Authorization: `Bot ${token}`, 'X-Audit-Log-Reason': 'Nexus server setup' };
+    let backoff = 1000;
+    for (let attempt = 1; ; attempt++) {
+      const headers = { Authorization: `Bot ${token}`, 'X-Audit-Log-Reason': reason };
       if (body && !form) headers['Content-Type'] = 'application/json';
-      const res = await fetch(API + path, { method, headers, body: form ?? (body ? JSON.stringify(body) : undefined) });
-      if (res.status === 429) {
+      let res;
+      try {
+        res = await fetch(API + path, { method, headers, body: form ?? (body ? JSON.stringify(body) : undefined) });
+      } catch (err) {
+        if (attempt >= 5) throw err;
+        await sleep(backoff); backoff *= 2; continue;
+      }
+      if (res.status === 429 && attempt < 8) {
         const j = await res.json().catch(() => ({}));
-        await sleep(((j.retry_after ?? 2) * 1000) + 300);
+        await sleep((j.retry_after ?? 2) * 1000 + 300);
         continue;
       }
-      if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${await res.text()}`);
+      if (isRetryableStatus(res.status) && attempt < 5) { await sleep(backoff); backoff *= 2; continue; }
+      if (!res.ok) throw new ApiError(method, path, res.status, await res.text());
       return res.status === 204 ? null : res.json();
     }
-    throw new Error(`${method} ${path} -> still rate limited after retries`);
   };
 }
 
-const dataUri = async (rel) => `data:image/png;base64,${(await readFile(join(EXPORT, rel))).toString('base64')}`;
-
-export function emojiTag(name, map) {
-  const id = map.get(name);
-  return id ? `<:${name}:${id}>` : `:${name}:`;
+async function backupImage(url, name) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Sicherung von ${url} fehlgeschlagen: ${res.status}`);
+  await mkdir(BACKUP, { recursive: true });
+  await writeFile(join(BACKUP, name), Buffer.from(await res.arrayBuffer()));
+  return `backup/${name}`;
 }
 
-// Topic keeps the existing text; a leading nx_ emoji is replaced, otherwise prepended.
-export function topicWith(existing, tag) {
-  const rest = (existing ?? '').replace(/^\s*(<:nx_[a-z_]+:\d+>|:nx_[a-z_]+:)\s*/, '').trim();
-  return (rest ? `${tag} ${rest}` : tag).slice(0, 1024);
-}
+const readBackup = (rel) => dataUri(readFileSync(join(STATE_DIR, rel)));
 
-export async function fehlercodesMessages(map) {
-  const contract = JSON.parse(await readFile(CONTRACT, 'utf8'));
-  const arrow = emojiTag('nx_arrow', map);
-  const lines = Object.entries(contract.error_codes)
-    .filter(([code]) => code !== 'E_NOT_IMPLEMENTED')
-    .map(([code, e]) => `${arrow} \`${code}\` — ${e.message} ${e.recommendation}`);
-  const chunks = [`${emojiTag('nx_fail', map)} **Fehlercodes im Launcher**\n`];
-  for (const line of lines) {
-    if ((chunks.at(-1) + line + '\n').length > 1900) chunks.push('');
-    chunks[chunks.length - 1] += line + '\n';
+export async function main() {
+  const major = Number(process.versions.node.split('.')[0]);
+  if (major < 18) fail(`Node ${process.versions.node} ist zu alt: fetch, FormData und Blob brauchen Node 18 oder neuer.`);
+
+  let args;
+  try { args = parseArgs(process.argv.slice(2)); } catch (err) { fail(err.message); }
+
+  const guildId = process.env.GUILD_ID ?? EXPECTED_GUILD_ID;
+  if (guildId !== EXPECTED_GUILD_ID && !args.forceGuild) {
+    fail(`GUILD_ID=${guildId} ist nicht der Nexus-Server (${EXPECTED_GUILD_ID}). Abbruch; nur mit --force-guild weiter.`);
   }
-  return chunks;
-}
 
-async function main() {
-  const APPLY = process.argv.includes('--apply');
-  const POST = process.argv.includes('--post-fehlercodes');
-  const TOKEN = process.env.DISCORD_BOT_TOKEN;
-  if (!TOKEN) {
-    console.error('DISCORD_BOT_TOKEN ist nicht gesetzt.');
-    process.exit(1);
+  if (!args.rollback) {
+    try { validateAssets(readAsset); } catch (err) {
+      if (err instanceof AssetError) fail(err.message);
+      throw err;
+    }
   }
-  const api = makeApi(TOKEN);
 
-  const [guild, me, channels, emojis, stickers] = await Promise.all([
-    api('GET', `/guilds/${GUILD_ID}`),
+  const token = process.env.DISCORD_BOT_TOKEN;
+  if (!token) fail('DISCORD_BOT_TOKEN ist nicht gesetzt.');
+  const api = makeApi(token);
+
+  const guild = await api('GET', `/guilds/${guildId}`);
+  if (guild.id !== EXPECTED_GUILD_ID && !args.forceGuild) fail(`Guild ${guild.id} (${guild.name}) ist nicht der Nexus-Server. Abbruch.`);
+
+  let journal = await loadJournal(JOURNAL);
+  if (journal && journal.guild !== guild.id) fail(`applied.json gehört zu Guild ${journal.guild}, nicht zu ${guild.id}. Abbruch.`);
+  journal ??= emptyJournal(guild.id);
+  const save = () => saveJournal(JOURNAL, journal);
+
+  const [me, channels, emojis, stickers] = await Promise.all([
     api('GET', '/users/@me'),
-    api('GET', `/guilds/${GUILD_ID}/channels`),
-    api('GET', `/guilds/${GUILD_ID}/emojis`),
-    api('GET', `/guilds/${GUILD_ID}/stickers`),
+    api('GET', `/guilds/${guild.id}/channels`),
+    api('GET', `/guilds/${guild.id}/emojis`),
+    api('GET', `/guilds/${guild.id}/stickers`),
   ]);
+  const member = await api('GET', `/guilds/${guild.id}/members/${me.id}`);
   const roles = guild.roles;
-  const member = await api('GET', `/guilds/${GUILD_ID}/members/${me.id}`);
-
-  const everyone = roles.find((r) => r.id === GUILD_ID);
   const botRoles = roles.filter((r) => member.roles.includes(r.id));
-  const perms = [everyone, ...botRoles].reduce((p, r) => p | BigInt(r.permissions), 0n);
+  const perms = [roles.find((r) => r.id === guild.id), ...botRoles].reduce((p, r) => p | BigInt(r?.permissions ?? 0), 0n);
   const has = (bit) => (perms & PERM.ADMINISTRATOR) !== 0n || (perms & bit) !== 0n;
   const botTop = Math.max(0, ...botRoles.map((r) => r.position));
   const features = new Set(guild.features);
   const tier = guild.premium_tier;
+  const emojiMap = new Map(emojis.filter((e) => e.name).map((e) => [e.name, e.id]));
 
-  const emojiLimit = [50, 100, 150, 250][tier];
-  const stickerLimit = [5, 15, 30, 60][tier];
-
-  console.log(`Server: ${guild.name}  Boost-Stufe ${tier}  Bot: ${me.username}`);
-  console.log(`Rechte: Server verwalten ${has(PERM.MANAGE_GUILD) ? 'ja' : 'NEIN'}, `
-    + `Ausdrücke ${has(PERM.MANAGE_GUILD_EXPRESSIONS) || has(PERM.CREATE_GUILD_EXPRESSIONS) ? 'ja' : 'NEIN'}, `
-    + `Rollen ${has(PERM.MANAGE_ROLES) ? 'ja' : 'NEIN'}, Kanäle ${has(PERM.MANAGE_CHANNELS) ? 'ja' : 'NEIN'}`);
-  console.log(APPLY ? '\nMODUS: ANWENDEN\n' : '\nMODUS: NUR PLAN (nichts wird geändert, --apply zum Ausführen)\n');
+  const yn = (b) => (b ? 'ja' : 'NEIN');
+  console.log(`Server: ${guild.name} (${guild.id})  Boost-Stufe ${tier}  Bot: ${me.username}`);
+  console.log(`Rechte: Server verwalten ${yn(has(PERM.MANAGE_GUILD))}, Ausdrücke ${yn(has(PERM.MANAGE_GUILD_EXPRESSIONS) || has(PERM.CREATE_GUILD_EXPRESSIONS))}, `
+    + `Rollen ${yn(has(PERM.MANAGE_ROLES))}, Kanäle ${yn(has(PERM.MANAGE_CHANNELS))}, Nachrichten ${yn(has(PERM.SEND_MESSAGES))}, `
+    + `Anheften ${yn(has(PERM.PIN_MESSAGES) || has(PERM.MANAGE_MESSAGES))}`);
+  console.log('(Rechte aus den Rollen berechnet; Kanal-Überschreibungen sind nicht berücksichtigt.)');
+  console.log(`Kategorien: ${[...args.cats].join(', ')}`);
+  console.log(`Modus: ${args.rollback ? 'RÜCKNAHME' : 'EINRICHTUNG'}, ${args.apply ? 'WIRD AUSGEFÜHRT' : 'NUR PLAN (--apply zum Ausführen)'}\n`);
 
   const steps = [];
-  const step = (label, run, skip = null) => steps.push({ label, run, skip });
+  const step = (cat, label, run, skip = null, note = null) => steps.push({ cat, label, run, skip, note });
+  const ignore404 = (p) => p.catch((err) => { if (err.status !== 404) throw err; });
 
-  // Server icon, banner, invite splash.
-  const needGuild = has(PERM.MANAGE_GUILD) ? null : 'Bot fehlt „Server verwalten"';
-  step('Server-Icon setzen', async () => api('PATCH', `/guilds/${GUILD_ID}`, { icon: await dataUri('server/icon.png') }), needGuild);
-  step('Banner setzen', async () => api('PATCH', `/guilds/${GUILD_ID}`, { banner: await dataUri('server/banner.png') }),
-    needGuild ?? (features.has('BANNER') ? null : 'Banner erst ab Boost-Stufe 2'));
-  step('Einladungs-Hintergrund setzen', async () => api('PATCH', `/guilds/${GUILD_ID}`, { splash: await dataUri('server/splash.png') }),
-    needGuild ?? (features.has('INVITE_SPLASH') ? null : 'Einladungs-Hintergrund erst ab Boost-Stufe 1'));
-
-  // Emojis.
-  const emojiMap = new Map(emojis.filter((e) => e.name).map((e) => [e.name, e.id]));
-  const staticCount = emojis.filter((e) => !e.animated).length;
-  const missing = EMOJI_NAMES.filter((n) => !emojiMap.has(n));
-  const needExpr = has(PERM.MANAGE_GUILD_EXPRESSIONS) || has(PERM.CREATE_GUILD_EXPRESSIONS) ? null : 'Bot fehlt „Ausdrücke erstellen/verwalten"';
-  let freeEmoji = emojiLimit - staticCount;
-  for (const name of EMOJI_NAMES) {
-    if (emojiMap.has(name)) { step(`Emoji ${name}`, null, 'existiert schon'); continue; }
-    const full = freeEmoji-- <= 0 ? `kein freier Platz (${staticCount}/${emojiLimit})` : null;
-    step(`Emoji ${name} hochladen`, async () => {
-      const e = await api('POST', `/guilds/${GUILD_ID}/emojis`, { name, image: await dataUri(`emoji/${name}.png`), roles: [] });
-      emojiMap.set(name, e.id);
-    }, needExpr ?? full);
+  if (args.rollback) {
+    buildRollbackSteps({ api, guild, journal, save, step, ignore404 });
+  } else {
+    await buildSetupSteps({ api, guild, me, channels, emojis, stickers, roles, features, tier, emojiMap, journal, save, step, has, botTop, args, ignore404 });
   }
 
+  let failed = 0;
+  for (const s of steps) {
+    if (!args.cats.has(s.cat)) continue;
+    if (s.skip) { console.log(`  –  ${s.label}  (${s.skip})`); continue; }
+    if (!args.apply) { console.log(`  ○  ${s.label}${s.note ? `  (${s.note})` : ''}`); continue; }
+    try {
+      const r = await s.run();
+      console.log(typeof r === 'string' ? `  –  ${s.label}  (${r})` : `  ✓  ${s.label}`);
+    } catch (err) {
+      failed++;
+      console.log(`  ✗  ${s.label}\n       ${err.message.slice(0, 300)}`);
+    }
+  }
+  if (args.apply) console.log(`\nJournal: ${JOURNAL}`);
+  if (failed) { console.log(`\n${failed} Schritt(e) fehlgeschlagen. Wiederholen mit --only <kategorie>.`); process.exit(1); }
+}
+
+async function buildSetupSteps(c) {
+  const { api, guild, me, channels, emojis, stickers, roles, features, tier, emojiMap, journal, save, step, has, botTop, args, ignore404 } = c;
+  const contract = JSON.parse(readFileSync(CONTRACT, 'utf8'));
+  const env = process.env;
+
+  // Channels for posts and in-text references: chosen and shown before anything is written.
+  const targets = {
+    faq: resolveChannel(channels, { label: '#faq', envId: env.FAQ_CHANNEL_ID, exact: ['faq'], pattern: /faq/ }),
+    regeln: resolveChannel(channels, { label: '#regeln', envId: env.RULES_CHANNEL_ID, exact: ['regeln', 'rules'], pattern: /regel|rules/ }),
+    fehlercodes: resolveChannel(channels, { label: '#fehlercodes', envId: env.ERROR_CHANNEL_ID, exact: ['fehlercodes'], pattern: /fehlercode|error-?codes?/ }),
+  };
+  const refs = {
+    ...targets,
+    tickets: resolveChannel(channels, { label: '#tickets', envId: env.TICKET_CHANNEL_ID, exact: ['tickets', 'ticket'], pattern: /ticket/ }),
+    download: resolveChannel(channels, { label: '#download', envId: env.DOWNLOAD_CHANNEL_ID, exact: ['download', 'downloads'], pattern: /download/ }),
+  };
+  console.log('Kanäle:');
+  for (const [k, r] of Object.entries(refs)) console.log(`  ${k.padEnd(12)} ${r.channel ? '#' + r.channel.name + ' (' + r.channel.id + ')' : '—'}  [${r.how}]`);
+  console.log('');
+  const channelRef = (key) => (refs[key]?.channel ? `<#${refs[key].channel.id}>` : `#${key}`);
+
+  // Images.
+  const needGuild = has(PERM.MANAGE_GUILD) ? null : 'Bot fehlt „Server verwalten"';
+  for (const img of IMAGES) {
+    const skip = needGuild ?? (img.feature && !features.has(img.feature) ? `erst ab Boost-Stufe ${IMAGE_TIER[img.key]}` : null);
+    step('images', `${IMAGE_LABEL[img.key]} setzen`, async () => {
+      if (!journal.images[img.key]) {
+        const oldHash = guild[img.key] ?? null;
+        const backup = oldHash ? await backupImage(`${CDN}/${img.cdn}/${guild.id}/${oldHash}.png?size=4096`, `${img.key}.png`) : null;
+        journal.images[img.key] = { oldHash, backup, set: false };
+        await save();
+      }
+      await api('PATCH', `/guilds/${guild.id}`, { [img.key]: dataUri(readAsset(img.file)) });
+      journal.images[img.key].set = true;
+      await save();
+    }, skip, guild[img.key] && !journal.images[img.key] ? 'bisheriges Bild wird nach backup/ gesichert' : null);
+  }
+
+  // Emojis.
+  const needExpr = has(PERM.MANAGE_GUILD_EXPRESSIONS) || has(PERM.CREATE_GUILD_EXPRESSIONS) ? null : 'Bot fehlt „Ausdrücke erstellen"';
+  const staticCount = emojis.filter((e) => !e.animated).length;
+  const emojiLimit = EMOJI_SLOTS[tier];
+  const ePlan = slotPlan(EMOJI_NAMES, new Set(emojiMap.keys()), staticCount, emojiLimit);
+  for (const n of EMOJI_NAMES) {
+    if (ePlan.exists.includes(n)) { step('emojis', `Emoji ${n}`, null, 'existiert schon'); continue; }
+    step('emojis', `Emoji ${n} hochladen`, async () => {
+      const e = await api('POST', `/guilds/${guild.id}/emojis`, { name: n, image: dataUri(readAsset(`emoji/${n}.png`)), roles: [] });
+      emojiMap.set(n, e.id);
+      journal.emojis[n] = e.id;
+      await save();
+    }, needExpr ?? (ePlan.noSlot.includes(n) ? `kein freier Platz (${staticCount}/${emojiLimit})` : null));
+  }
+  const willHave = (n) => emojiMap.has(n) || (args.cats.has('emojis') && !needExpr && ePlan.create.includes(n));
+
   // Stickers.
-  const stickerNames = new Set(stickers.map((s) => s.name));
-  let freeSticker = stickerLimit - stickers.length;
+  const stickerLimit = STICKER_SLOTS[tier];
+  const sPlan = slotPlan(STICKERS.map((s) => s.name), new Set(stickers.map((s) => s.name)), stickers.length, stickerLimit);
   for (const s of STICKERS) {
-    if (stickerNames.has(s.name)) { step(`Sticker „${s.name}"`, null, 'existiert schon'); continue; }
-    const full = freeSticker-- <= 0 ? `kein freier Platz (${stickers.length}/${stickerLimit})` : null;
-    step(`Sticker „${s.name}" hochladen`, async () => {
+    if (sPlan.exists.includes(s.name)) { step('stickers', `Sticker „${s.name}"`, null, 'existiert schon'); continue; }
+    step('stickers', `Sticker „${s.name}" hochladen`, async () => {
       const form = new FormData();
       form.append('name', s.name);
       form.append('description', s.description);
       form.append('tags', s.tags);
-      form.append('file', new Blob([await readFile(join(EXPORT, `stickers/${s.file}.png`))], { type: 'image/png' }), `${s.file}.png`);
-      await api('POST', `/guilds/${GUILD_ID}/stickers`, null, form);
-    }, needExpr ?? full);
+      form.append('file', new Blob([readAsset(`stickers/${s.file}.png`)], { type: 'image/png' }), `${s.file}.png`);
+      const created = await api('POST', `/guilds/${guild.id}/stickers`, null, form);
+      journal.stickers[s.name] = created.id;
+      await save();
+    }, needExpr ?? (sPlan.noSlot.includes(s.name) ? `kein freier Platz (${stickers.length}/${stickerLimit})` : null));
   }
 
   // Role icons.
   for (const ri of ROLE_ICONS) {
     const role = roles.find(ri.match);
-    const reason = !role ? `Rolle ${ri.label} nicht gefunden`
-      : !features.has('ROLE_ICONS') ? 'Rollen-Icons erst ab Boost-Stufe 2'
+    const skip = !role ? `Rolle ${ri.label} nicht gefunden`
+      : !features.has('ROLE_ICONS') ? 'erst ab Boost-Stufe 2'
       : !has(PERM.MANAGE_ROLES) ? 'Bot fehlt „Rollen verwalten"'
       : role.position >= botTop ? `Bot-Rolle steht nicht über „${role.name}"`
       : null;
-    step(`Rollen-Icon ${ri.label}${role ? ` (${role.name})` : ''}`, async () =>
-      api('PATCH', `/guilds/${GUILD_ID}/roles/${role.id}`, { icon: await dataUri(`roles/${ri.file}.png`) }), reason);
-  }
-
-  // Channel topics: custom emojis cannot appear in channel names, so the topic carries them.
-  const needCh = has(PERM.MANAGE_CHANNELS) ? null : 'Bot fehlt „Kanäle verwalten"';
-  const topicChannels = channels
-    .filter((c) => [0, 5, 15].includes(c.type))
-    .sort((a, b) => a.position - b.position);
-  const unmatched = [];
-  for (const ch of topicChannels) {
-    const name = emojiForChannel(ch);
-    if (!name) { unmatched.push(ch.name); continue; }
-    step(`Thema #${ch.name} → ${name}`, async () =>
-      api('PATCH', `/channels/${ch.id}`, { topic: topicWith(ch.topic, emojiTag(name, emojiMap)) }), needCh);
-  }
-
-  // Optional: post the error code list.
-  const errChannel = topicChannels.find((c) => emojiForChannel(c) === 'nx_fail');
-  if (POST) {
-    step(`Fehlercode-Liste in #${errChannel?.name ?? '?'} posten`, async () => {
-      for (const content of await fehlercodesMessages(emojiMap)) {
-        await api('POST', `/channels/${errChannel.id}/messages`, { content, allowed_mentions: { parse: [] } });
+    step('roles', `Rollen-Icon ${ri.label}${role ? ` (${role.name})` : ''}`, async () => {
+      if (!journal.roleIcons[role.id]) {
+        const backup = role.icon ? await backupImage(`${CDN}/role-icons/${role.id}/${role.icon}.png?size=256`, `role_${role.id}.png`) : null;
+        journal.roleIcons[role.id] = { name: role.name, oldHash: role.icon ?? null, oldUnicode: role.unicode_emoji ?? null, backup, set: false };
+        await save();
       }
-    }, errChannel ? null : 'kein #fehlercodes-Kanal gefunden');
+      await api('PATCH', `/guilds/${guild.id}/roles/${role.id}`, { icon: dataUri(readAsset(`roles/${ri.file}.png`)), unicode_emoji: null });
+      journal.roleIcons[role.id].set = true;
+      await save();
+    }, skip);
   }
 
-  let failed = 0;
-  for (const s of steps) {
-    if (s.skip) { console.log(`  –  ${s.label}  (${s.skip})`); continue; }
-    if (!APPLY) { console.log(`  ○  ${s.label}`); continue; }
-    try { await s.run(); console.log(`  ✓  ${s.label}`); }
-    catch (err) { failed++; console.log(`  ✗  ${s.label}\n       ${err.message.slice(0, 300)}`); }
+  // Channel topics. Custom emojis cannot appear in channel names, so the topic carries them.
+  const needCh = has(PERM.MANAGE_CHANNELS) ? null : 'Bot fehlt „Kanäle verwalten"';
+  const unmatched = [];
+  for (const ch of channels.filter((x) => [0, 5, 15].includes(x.type)).sort((a, b) => a.position - b.position)) {
+    const name = emojiForChannel(ch);
+    if (!name) { unmatched.push(`#${ch.name}`); continue; }
+    const current = emojiTag(name, emojiMap);
+    const skip = needCh
+      ?? (!willHave(name) ? `Emoji ${name} fehlt` : null)
+      ?? (current && topicWith(ch.topic, current) === ch.topic ? 'schon aktuell' : null);
+    step('topics', `Thema #${ch.name} → ${name}`, async () => {
+      const tag = emojiTag(name, emojiMap);
+      if (!tag) return `Emoji ${name} fehlt`;
+      const topic = topicWith(ch.topic, tag);
+      if (topic === ch.topic) return 'schon aktuell';
+      if (!journal.topics[ch.id]) { journal.topics[ch.id] = { name: ch.name, old: ch.topic ?? null }; await save(); }
+      await api('PATCH', `/channels/${ch.id}`, { topic });
+    }, skip);
   }
-  if (unmatched.length) console.log(`\nOhne Emoji (bewusst): ${unmatched.map((n) => '#' + n).join(', ')}`);
-  console.log(`\nEmojis fehlen noch: ${missing.length}, Plätze statisch ${staticCount}/${emojiLimit}, Sticker ${stickers.length}/${stickerLimit}`);
-  if (failed) { console.log(`\n${failed} Schritt(e) fehlgeschlagen.`); process.exit(1); }
+  if (unmatched.length && args.cats.has('topics')) step('topics', `Ohne Emoji (bewusst): ${unmatched.join(', ')}`, null, 'keine Zuordnung');
+
+  // Posts: #faq, #regeln, #fehlercodes. Edited in place on later runs, first message pinned.
+  const canPin = has(PERM.PIN_MESSAGES) || has(PERM.MANAGE_MESSAGES);
+  const previewTag = (n) => emojiTag(n, emojiMap) ?? `:${n}:`;
+
+  async function existingIds(key, channel, count) {
+    const rec = journal.posts[key];
+    if (rec?.channelId === channel.id) return rec.messageIds;
+    const msgs = await api('GET', `/channels/${channel.id}/messages?limit=100`);
+    const mine = msgs.filter((m) => m.author?.id === me.id).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    const head = mine.findIndex((m) => m.content.split('\n')[0].endsWith(`**${POSTS[key].title}**`));
+    return head < 0 ? [] : mine.slice(head, head + count).map((m) => m.id);
+  }
+
+  for (const key of Object.keys(POSTS)) {
+    const { channel, how } = targets[key];
+    const preview = buildPost(key, contract, { tag: previewTag, channel: channelRef });
+    if (args.showContent) {
+      console.log(`----- ${key} (${preview.length} Nachricht(en)) -----`);
+      preview.forEach((p, i) => console.log(`[${i + 1}/${preview.length}, ${p.length} Zeichen]\n${p}\n`));
+    }
+    const missing = POSTS[key].needs.filter((n) => !willHave(n));
+    const skip = !channel ? `Kanal ${how}`
+      : !has(PERM.SEND_MESSAGES) ? 'Bot fehlt „Nachrichten senden"'
+      : missing.length ? `Emoji ${missing.join(', ')} fehlt`
+      : null;
+    let note = null;
+    if (!skip && args.cats.has('posts')) {
+      const ids = await existingIds(key, channel, preview.length).catch(() => null);
+      note = ids === null ? 'Verlauf nicht lesbar'
+        : `${preview.length} Nachricht(en): ${Math.min(ids.length, preview.length)} bearbeiten, ${Math.max(0, preview.length - ids.length)} neu`
+          + `${canPin ? ', erste anheften' : ', ohne Anheften (Recht fehlt)'}`;
+    }
+    step('posts', `Beitrag in #${channel?.name ?? key}`, async () => {
+      const tag = (n) => emojiTag(n, emojiMap);
+      const gone = POSTS[key].needs.filter((n) => !tag(n));
+      if (gone.length) return `Emoji ${gone.join(', ')} fehlt`;
+      const chunks = buildPost(key, contract, { tag, channel: channelRef });
+      if (journal.posts[key]?.channelId !== channel.id) {
+        journal.posts[key] = { channelId: channel.id, messageIds: await existingIds(key, channel, chunks.length), pinned: null };
+        await save();
+      }
+      const rec = journal.posts[key];
+      const body = (content) => ({ content, allowed_mentions: { parse: [] } });
+      for (let i = 0; i < chunks.length; i++) {
+        if (rec.messageIds[i]) {
+          try { await api('PATCH', `/channels/${channel.id}/messages/${rec.messageIds[i]}`, body(chunks[i])); continue; }
+          catch (err) { if (err.status !== 404) throw err; }
+        }
+        rec.messageIds[i] = (await api('POST', `/channels/${channel.id}/messages`, body(chunks[i]))).id;
+        await save();
+      }
+      while (rec.messageIds.length > chunks.length) {
+        await ignore404(api('DELETE', `/channels/${channel.id}/messages/${rec.messageIds.at(-1)}`));
+        rec.messageIds.pop();
+        await save();
+      }
+      if (canPin && rec.pinned !== rec.messageIds[0]) {
+        await api('PUT', `/channels/${channel.id}/pins/${rec.messageIds[0]}`);
+        rec.pinned = rec.messageIds[0];
+        await save();
+      }
+    }, skip, note);
+  }
+}
+
+function buildRollbackSteps({ api, guild, journal, save, step, ignore404 }) {
+  if (journalIsEmpty(journal)) {
+    console.log('Nichts zurückzunehmen: applied.json fehlt oder ist leer.');
+    return;
+  }
+  for (const [key, rec] of Object.entries(journal.posts)) {
+    step('posts', `Beitrag ${key} löschen (${rec.messageIds.length} Nachricht(en))`, async () => {
+      while (rec.messageIds.length) {
+        await ignore404(api('DELETE', `/channels/${rec.channelId}/messages/${rec.messageIds.at(-1)}`));
+        rec.messageIds.pop();
+        await save();
+      }
+      delete journal.posts[key];
+      await save();
+    });
+  }
+  for (const [id, t] of Object.entries(journal.topics)) {
+    step('topics', `Thema #${t.name} zurücksetzen`, async () => {
+      await ignore404(api('PATCH', `/channels/${id}`, { topic: t.old }));
+      delete journal.topics[id];
+      await save();
+    }, null, t.old ? `alt: ${t.old.slice(0, 60)}` : 'alt: leer');
+  }
+  for (const [id, r] of Object.entries(journal.roleIcons)) {
+    step('roles', `Rollen-Icon ${r.name} zurücksetzen`, async () => {
+      if (r.set) {
+        await ignore404(api('PATCH', `/guilds/${guild.id}/roles/${id}`, { icon: r.backup ? readBackup(r.backup) : null, unicode_emoji: r.oldUnicode }));
+      }
+      delete journal.roleIcons[id];
+      await save();
+    }, null, r.backup ? `aus ${r.backup}` : 'Icon wird entfernt');
+  }
+  for (const [key, im] of Object.entries(journal.images)) {
+    step('images', `${IMAGE_LABEL[key]} zurücksetzen`, async () => {
+      if (im.set) await api('PATCH', `/guilds/${guild.id}`, { [key]: im.backup ? readBackup(im.backup) : null });
+      delete journal.images[key];
+      await save();
+    }, null, im.backup ? `aus ${im.backup}` : 'Bild wird entfernt');
+  }
+  for (const [name, id] of Object.entries(journal.stickers)) {
+    step('stickers', `Sticker „${name}" löschen`, async () => {
+      await ignore404(api('DELETE', `/guilds/${guild.id}/stickers/${id}`));
+      delete journal.stickers[name];
+      await save();
+    });
+  }
+  for (const [name, id] of Object.entries(journal.emojis)) {
+    step('emojis', `Emoji ${name} löschen`, async () => {
+      await ignore404(api('DELETE', `/guilds/${guild.id}/emojis/${id}`));
+      delete journal.emojis[name];
+      await save();
+    });
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

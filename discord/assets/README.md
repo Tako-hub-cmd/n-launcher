@@ -57,24 +57,58 @@ In einer Liste höchstens ein Emoji pro Zeile.
 Discord erlaubt in Kanal- und Kategorienamen **nur Unicode-Emojis, keine Server-Emojis**.
 `nx_*` kann also nicht im Kanalnamen stehen. Stattdessen:
 
-- Kanalthema beginnt mit dem Emoji, z. B. `:nx_faq: Häufige Fragen zu Lizenz, Gerät und Loader`.
-- Die angeheftete Kopfnachricht jedes Kanals beginnt mit dem Emoji als Überschrift.
+- Das Kanalthema beginnt mit dem Emoji, z. B. `:nx_faq: Häufige Fragen zu Lizenz, Gerät und Loader`.
+- In #faq, #regeln und #fehlercodes beginnt der vom Bot gepostete und angeheftete Beitrag mit dem Emoji als Überschrift.
+  Andere Kanäle bekommen keine Kopfnachricht.
 - Die Kanalnamen selbst bleiben schlicht (`faq`, `regeln`, `fehlercodes`); das hält die Kanalliste ruhig.
+  Wer optische Trennung im Namen will, kann Unicode-Zeichen wie `▸` voranstellen; das Skript ändert keine Namen.
 
 ## Auf den Server bringen
 
-`discord/setup/setup.mjs` lädt alles über die Bot-API hoch. Ohne `--apply` zeigt es nur den Plan.
+`discord/setup/setup.mjs` richtet alles über die Bot-API ein. Ohne `--apply` zeigt es nur den Plan.
 
 ```powershell
 $env:DISCORD_BOT_TOKEN = '<bot token>'
-node discord/setup/setup.mjs
-node discord/setup/setup.mjs --apply
-node discord/setup/setup.mjs --apply --post-fehlercodes
+node discord/setup/setup.mjs --post                 # Plan
+node discord/setup/setup.mjs --post --show-content  # Plan mit vollem Text der Beiträge
+node discord/setup/setup.mjs --post --apply         # ausführen
+node discord/setup/setup.mjs --only topics --apply  # nur einen Teilschritt wiederholen
+node discord/setup/setup.mjs --rollback             # Rücknahme planen
+node discord/setup/setup.mjs --rollback --apply     # Rücknahme ausführen
 ```
 
-Der Bot braucht „Server verwalten", „Ausdrücke erstellen/verwalten", „Rollen verwalten" und „Kanäle verwalten",
-und seine Rolle muss über Team und Tester stehen. Was die Boost-Stufe nicht hergibt (Banner, Rollen-Icons),
-wird übersprungen und im Plan begründet. Bereits vorhandene Emojis und Sticker gleichen Namens bleiben unangetastet.
+| Schalter | Wirkung |
+|---|---|
+| `--apply` | führt den Plan aus; ohne ihn wird nur gelesen |
+| `--post` | nimmt die Beiträge in #faq, #regeln, #fehlercodes dazu |
+| `--only a,b` | nur diese Kategorien: `images`, `emojis`, `stickers`, `roles`, `topics`, `posts` |
+| `--rollback` | nimmt zurück, was in `applied.json` steht |
+| `--show-content` | druckt die Beiträge vollständig |
+| `--force-guild` | erlaubt eine andere Guild als den Nexus-Server |
+
+| Umgebung | Zweck |
+|---|---|
+| `DISCORD_BOT_TOKEN` | Pflicht |
+| `ERROR_CHANNEL_ID`, `FAQ_CHANNEL_ID`, `RULES_CHANNEL_ID` | Zielkanal der Beiträge festlegen; sonst exakter Name, dann eindeutiges Namensmuster. Mehrdeutig heißt: übersprungen |
+| `TICKET_CHANNEL_ID`, `DOWNLOAD_CHANNEL_ID` | Kanäle, auf die die Texte verlinken |
+| `GUILD_ID` | nur mit `--force-guild`, sonst Abbruch vor dem ersten Request |
+
+Ablauf und Absicherung:
+
+- Vor dem ersten Request prüft das Skript Maße und Größe jeder PNG gegen die Tabelle unten und bricht mit
+  `E_ASSET_SIZE` und Dateinamen ab.
+- Der Plan zeigt die gewählten Kanäle, Rechte, Boost-Stufe und jeden Schritt mit Grund, falls er entfällt.
+- Ein Kanalthema wird nur geschrieben, wenn das Emoji wirklich auf dem Server liegt; sonst `Emoji nx_x fehlt`.
+- Jede Änderung landet sofort in `discord/setup/applied.json`: angelegte Emoji- und Sticker-IDs, alte Themen,
+  Message-IDs der Beiträge, gesetzte Bilder. Vorhandene Icons, Banner und Rollen-Icons werden vorher nach
+  `discord/setup/backup/` gesichert, die Rücknahme stellt sie wieder her statt sie zu leeren.
+- Ein zweiter Lauf legt nichts doppelt an: Emojis und Sticker per Name, Beiträge werden bearbeitet statt neu gepostet.
+- 429 wartet `retry_after` ab, 500/502/503/504 und Netzfehler werden mit Backoff wiederholt.
+- Tests: `node --test discord/setup/` (Einzelfunktionen und ein kompletter Lauf gegen einen simulierten Server).
+
+Der Bot braucht „Server verwalten", „Ausdrücke erstellen", „Rollen verwalten", „Kanäle verwalten",
+„Nachrichten senden", „Nachrichtenverlauf lesen" und „Nachrichten anheften"; seine Rolle muss über Team und Tester stehen.
+Die Rechte werden aus den Rollen berechnet, Kanal-Überschreibungen sieht der Plan nicht.
 
 ## Dateien und Grenzen
 
