@@ -168,19 +168,58 @@ test('lifetime on an active licence becomes lifetime', async () => {
   assert.deepEqual(r, { ok: true, tier: 'lifetime', expiresAt: null });
 });
 
-test('same key twice → E_LICENCE_INVALID; unknown key → E_LICENCE_INVALID', async () => {
+test('key redeemed by another account → E_LICENCE_INVALID; unknown key → E_LICENCE_INVALID', async () => {
   const { redeemKey, generateKey } = await L();
   const env = createEnv();
   const key = await oneKey(env, '1d');
   assert.equal((await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H1, now: 2000 })).ok, true);
-  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H1, now: 2001 }),
-    { ok: false, code: 'E_LICENCE_INVALID' });
   assert.deepEqual(await redeemKey(env, { discordId: 'u2', rawKey: key, hwid: H2, now: 2002 }),
     { ok: false, code: 'E_LICENCE_INVALID' });
   assert.deepEqual(await redeemKey(env, { discordId: 'u2', rawKey: generateKey(), hwid: H2, now: 2003 }),
     { ok: false, code: 'E_LICENCE_INVALID' });
   assert.deepEqual(await redeemKey(env, { discordId: 'u2', rawKey: 'nonsense', hwid: H2, now: 2004 }),
     { ok: false, code: 'E_LICENCE_INVALID' });
+});
+
+test('same key again by the same account and device → ok with the current licence, nothing written', async () => {
+  const { redeemKey } = await L();
+  const env = createEnv();
+  const a = await oneKey(env, '1w');
+  const b = await oneKey(env, '1d');
+  const first = await redeemKey(env, { discordId: 'u1', rawKey: a, hwid: H1, now: 2000 });
+  assert.deepEqual(first, { ok: true, tier: '1w', expiresAt: 2000 + 604800 });
+
+  // A retry (launcher timeout, audit error after commit) answers like the first redeem.
+  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: a.toLowerCase(), hwid: H1, now: 2001 }), first);
+
+  // It reports the licence as it is now, and never extends it a second time.
+  await redeemKey(env, { discordId: 'u1', rawKey: b, hwid: H1, now: 2002 });
+  const now = { ok: true, tier: '1w', expiresAt: 2000 + 604800 + 86400 };
+  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: a, hwid: H1, now: 2003 }), now);
+  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: b, hwid: H1, now: 2004 }), now);
+  const row = await env.DB.prepare('SELECT tier, expires_at FROM licences WHERE discord_id = ?').bind('u1').first();
+  assert.deepEqual(row, { tier: '1w', expires_at: 2000 + 604800 + 86400 });
+  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'licence_redeem'").first();
+  assert.equal(n, 2, 'a repeat is not audited as a new redemption');
+});
+
+test('same key again by the same account: other device, revoked or unbound licence keep their error codes', async () => {
+  const { redeemKey, revokeKey, resetDevice } = await L();
+  const env = createEnv();
+  const key = await oneKey(env, '1w');
+  await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H1, now: 2000 });
+
+  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H2, now: 2001 }),
+    { ok: false, code: 'E_HWID_MISMATCH' });
+
+  // Device unbound by a reset: no device matches, the key stays spent.
+  assert.equal(await resetDevice(env, { discordId: 'u1', by: 'admin', force: true, now: 2002 }), 'reset');
+  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H1, now: 2003 }),
+    { ok: false, code: 'E_LICENCE_INVALID' });
+
+  assert.equal(await revokeKey(env, { rawKey: key, by: 'admin', now: 2004 }), 'licence');
+  assert.deepEqual(await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H1, now: 2005 }),
+    { ok: false, code: 'E_LICENCE_REVOKED' });
 });
 
 test('concurrent redeem of one key', async () => {

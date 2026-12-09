@@ -84,6 +84,29 @@ test('redeem rate limit: 5 failures then E_RATE_LIMIT, also for a valid key; rec
   } finally { t.discord.restore(); }
 });
 
+test('redeem retry with the same key and device -> 200 again, never counted as a failure', async () => {
+  const t = await setup();
+  try {
+    const key = await t.newKey('1w');
+    const first = await (await t.redeem(key)).json();
+    assert.equal(first.ok, true);
+    for (let i = 0; i < 6; i++) {
+      const r = await t.redeem(key);
+      assert.equal(r.status, 200, `retry ${i}`);
+      assert.deepEqual(await r.json(), first);
+    }
+    for (let i = 0; i < 5; i++) assert.equal(await t.env.KV.get(`rl:redeem:u1:${i}`), null);
+    const { n } = await t.env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'licence_redeem_failed'").first();
+    assert.equal(n, 0);
+
+    // Another device is still refused, and that does count.
+    const other = await t.redeem(key, { hwid: 'b'.repeat(64) });
+    assert.equal((await other.json()).error.code, 'E_HWID_MISMATCH');
+    assert.equal(await t.env.KV.get('rl:redeem:u1:0'), '1');
+  } finally { t.discord.restore(); }
+});
+
 test('audit never contains the key; failed attempt is audited with key_hint', async () => {
   const t = await setup();
   try {

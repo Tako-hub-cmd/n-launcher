@@ -90,7 +90,8 @@ async function findLicence(env: Env, discordId: string): Promise<LicenceRow | nu
 // - runtime starts at redemption; an active licence is extended from max(now, expires_at);
 // - while active the higher-rank tier is kept; after expiry the new key's tier replaces it;
 // - lifetime (expires_at NULL) is final;
-// - the first redemption binds hwid; a bound hwid is never overwritten here.
+// - the first redemption binds hwid; a bound hwid is never overwritten here;
+// - the same key again from the same account and device is ok and changes nothing (redeemFailure).
 // Parameters of both statements: ?1 discordId, ?2 now, ?3 hwid, ?4 key hash.
 //
 // Both statements carry the same guard, so in the one batch transaction either both write or
@@ -155,7 +156,7 @@ export async function redeemKey(
 
   const result = (upsert?.results as { tier: string; expires_at: number | null }[] | undefined)?.[0];
   const consumed = consume?.meta.changes === 1;
-  if (!result && !consumed) return { ok: false, code: await redeemFailureCode(env, keyHash, discordId, hwid) };
+  if (!result && !consumed) return redeemFailure(env, keyHash, discordId, hwid);
   if (!result || !consumed || !isTier(result.tier)) {
     throw new Error('licence redeem: upsert and consume disagree');
   }
@@ -166,15 +167,28 @@ export async function redeemKey(
 }
 
 // After a batch that wrote nothing: which guard failed. Key state first, then the account.
-async function redeemFailureCode(env: Env, keyHash: string, discordId: string, hwid: string): Promise<string> {
+// One exception: the key was already redeemed by this account. A retry (launcher timeout, audit
+// error after the commit) then answers like the first redeem with the licence as it is now, as long
+// as that licence is not revoked and bound to this device. Nothing is written or audited.
+async function redeemFailure(
+  env: Env, keyHash: string, discordId: string, hwid: string,
+): Promise<{ ok: true; tier: Tier; expiresAt: number | null } | { ok: false; code: string }> {
+  const invalid = { ok: false, code: 'E_LICENCE_INVALID' } as const;
   const key = await env.DB.prepare('SELECT redeemed_by, revoked_at FROM licence_keys WHERE key_hash = ?')
     .bind(keyHash).first<{ redeemed_by: string | null; revoked_at: number | null }>();
-  if (!key || key.redeemed_by !== null) return 'E_LICENCE_INVALID';
-  if (key.revoked_at !== null) return 'E_LICENCE_REVOKED';
+  if (!key) return invalid;
   const licence = await findLicence(env, discordId);
-  if (licence?.revoked_at != null) return 'E_LICENCE_REVOKED';
-  if (licence?.hwid != null && licence.hwid !== hwid) return 'E_HWID_MISMATCH';
-  return 'E_LICENCE_INVALID';
+  if (key.redeemed_by !== null) {
+    if (key.redeemed_by === discordId && licence && licence.revoked_at === null
+        && licence.hwid === hwid && isTier(licence.tier)) {
+      return { ok: true, tier: licence.tier, expiresAt: licence.expires_at };
+    }
+    return invalid;
+  }
+  if (key.revoked_at !== null) return { ok: false, code: 'E_LICENCE_REVOKED' };
+  if (licence?.revoked_at != null) return { ok: false, code: 'E_LICENCE_REVOKED' };
+  if (licence?.hwid != null && licence.hwid !== hwid) return { ok: false, code: 'E_HWID_MISMATCH' };
+  return invalid;
 }
 
 // ---- state -----------------------------------------------------------------------------------
