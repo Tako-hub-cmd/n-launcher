@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_GUILD_ID, EMOJI_NAMES, STICKERS, ROLE_ICONS, IMAGES, EMOJI_SLOTS, STICKER_SLOTS,
   validateAssets, AssetError, emojiForChannel, resolveChannel, emojiTag, topicWith,
-  slotPlan, auditReason, isRetryableStatus, isIdempotent, createOnce, markChunks, findMarked, parseArgs,
+  slotPlan, auditReason, isRetryableStatus, isIdempotent, createOnce, markChunks, findMarked, readDevVar, parseArgs,
 } from './lib.mjs';
 import { POSTS, buildPost } from './content.mjs';
 import { emptyJournal, loadJournal, saveJournal, journalIsEmpty } from './journal.mjs';
@@ -123,8 +123,12 @@ export async function main() {
     }
   }
 
-  const token = process.env.DISCORD_BOT_TOKEN;
-  if (!token) fail('DISCORD_BOT_TOKEN ist nicht gesetzt.');
+  // Cloudflare never returns a secret's value, so the local copy is worker/.dev.vars
+  // (the same file wrangler dev uses). The environment variable wins when set.
+  const devVars = join(HERE, '..', '..', 'worker', '.dev.vars');
+  const token = process.env.DISCORD_BOT_TOKEN
+    || (existsSync(devVars) ? readDevVar(readFileSync(devVars, 'utf8'), 'DISCORD_BOT_TOKEN') : null);
+  if (!token) fail('DISCORD_BOT_TOKEN fehlt: weder als Umgebungsvariable gesetzt noch in worker/.dev.vars.');
   const api = makeApi(token);
 
   const guild = await api('GET', `/guilds/${guildId}`);

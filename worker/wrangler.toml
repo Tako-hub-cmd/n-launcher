@@ -10,17 +10,17 @@ ADMIN_ROLE_ID      = "1570896411468243171"
 RELEASE_CHANNEL_ID = "1570896476517699674"
 DISCORD_INVITE     = "u9a7gHQYnH"
 
-# Staging D1 — fill database_id after `wrangler d1 create n-launcher-staging`
+# Staging D1 (WEUR). schema.sql applied 2026-12-09.
 [[d1_databases]]
 binding       = "DB"
 database_name = "n-launcher-staging"
-database_id   = "TODO_FILL_STAGING_DB_ID"
+database_id   = "c2b80310-4f8b-4ada-89fe-5942b9aabf0e"
 
-# Staging KV — fill id after `wrangler kv:namespace create KV`
+# Staging KV "n-launcher-staging-KV"
 # Used for: PKCE OAuth states (10 min TTL) and rate-limit counters (60 s TTL)
 [[kv_namespaces]]
 binding = "KV"
-id      = "TODO_FILL_STAGING_KV_ID"
+id      = "455259c90127479890b2f16b93a63254"
 
 [env.prod]
 name = "n-launcher-api-prod"
@@ -33,13 +33,13 @@ ADMIN_ROLE_ID      = "1570896411468243171"
 RELEASE_CHANNEL_ID = "1570896476517699674"
 DISCORD_INVITE     = "u9a7gHQYnH"
 
-# Prod D1 — fill database_id after `wrangler d1 create n-launcher-prod`
+# Prod D1 (WEUR). schema.sql applied 2026-12-09.
 [[env.prod.d1_databases]]
 binding       = "DB"
 database_name = "n-launcher-prod"
-database_id   = "TODO_FILL_PROD_DB_ID"
+database_id   = "f24008e1-26ca-4481-8c65-ee60b8fd238c"
 
-# Prod KV — fill id after `wrangler kv:namespace create KV --env prod`
+# Prod KV "n-launcher-prod-KV"
 [[env.prod.kv_namespaces]]
 binding = "KV"
-id      = "TODO_FILL_PROD_KV_ID"
+id      = "46e8ba26f0b24692ba93387ab1d0f26b"

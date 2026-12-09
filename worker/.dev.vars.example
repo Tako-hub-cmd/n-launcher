@@ -1,0 +1,6 @@
+# Copy to worker/.dev.vars (git-ignored) and fill in locally. Never commit real values.
+# Used by `wrangler dev` and by discord/setup/setup.mjs.
+# The deployed Workers read the same names from Cloudflare secrets
+# (Settings -> Variables and Secrets, or `npx wrangler secret put <NAME>`).
+DISCORD_BOT_TOKEN=
+DISCORD_CLIENT_SECRET=

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   emojiForChannel, topicWith, emojiTag, chunkBlocks, slotPlan, readPngSize, checkAsset,
   validateAssets, AssetError, resolveChannel, auditReason, isRetryableStatus, parseArgs,
-  RELEASE_CHANNEL_ID, MESSAGE_LIMIT, EMOJI_NAMES, isIdempotent, createOnce, markChunks, readMarker, findMarked,
+  RELEASE_CHANNEL_ID, MESSAGE_LIMIT, EMOJI_NAMES, isIdempotent, readDevVar, createOnce, markChunks, readMarker, findMarked,
 } from './lib.mjs';
 import { buildPost, POSTS } from './content.mjs';
 
@@ -119,6 +119,15 @@ test('resolveChannel: an ID must point to a channel the bot can post into', () =
   assert.throws(() => resolveChannel(chans, { ...spec, envId: '2' }), /Forum, dort kann der Bot nicht posten/);
   assert.throws(() => resolveChannel(chans, { ...spec, envId: '3' }), /Kategorie/);
   assert.equal(resolveChannel(chans, spec).channel, null, 'name path filters the same way');
+});
+
+test('readDevVar reads one key from a wrangler .dev.vars file', () => {
+  const file = '# lokal\nOTHER=x\nDISCORD_BOT_TOKEN = "abc.def"\r\nEMPTY=\n';
+  assert.equal(readDevVar(file, 'DISCORD_BOT_TOKEN'), 'abc.def');
+  assert.equal(readDevVar(file, 'OTHER'), 'x');
+  assert.equal(readDevVar(file, 'EMPTY'), null);
+  assert.equal(readDevVar(file, 'MISSING'), null);
+  assert.equal(readDevVar(undefined, 'X'), null);
 });
 
 test('only POST is treated as non-idempotent', () => {

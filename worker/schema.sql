@@ -1,6 +1,7 @@
--- Run once per environment:
---   wrangler d1 execute n-launcher-staging --file schema.sql --env staging
---   wrangler d1 execute n-launcher-prod    --file schema.sql --env prod
+-- Run once per environment (staging is the top-level config, prod is [env.prod]):
+--   wrangler d1 execute n-launcher-staging --remote --file schema.sql
+--   wrangler d1 execute n-launcher-prod    --remote --file schema.sql --env prod
+-- Applied to both databases on 2026-12-09. Every statement is IF NOT EXISTS, re-running is safe.
 --
 -- D1: PRAGMA foreign_keys applies to the migration connection only.
 -- Runtime Workers must set it explicitly per connection when doing cascading deletes.

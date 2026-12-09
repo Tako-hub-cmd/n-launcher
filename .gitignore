@@ -6,5 +6,9 @@ release/
 .env
 .env.*
 !.env.example
+# Local Worker secrets (wrangler dev, discord/setup). Real values live in Cloudflare.
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 # Generated — rebuild with: node scripts/gen-retryable.mjs
 src/types/retryable.generated.ts

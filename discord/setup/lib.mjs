@@ -235,6 +235,19 @@ export const STICKER_SLOTS = [5, 15, 30, 60];
 
 // --- http -------------------------------------------------------------------------
 
+// One value from a wrangler .dev.vars file (KEY=value per line, optional quotes, # comments).
+export function readDevVar(text, name) {
+  for (const raw of (text ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 0 || line.slice(0, eq).trim() !== name) continue;
+    const v = line.slice(eq + 1).trim();
+    return (/^(["']).*\1$/.test(v) ? v.slice(1, -1) : v) || null;
+  }
+  return null;
+}
+
 export const auditReason = (text) => encodeURIComponent(text);
 export const isRetryableStatus = (status) => [500, 502, 503, 504].includes(status);
 

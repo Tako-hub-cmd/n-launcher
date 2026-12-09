@@ -3,11 +3,11 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev": "wrangler dev --env staging",
-    "deploy:staging": "wrangler deploy --env staging",
+    "dev": "wrangler dev",
+    "deploy:staging": "wrangler deploy",
     "deploy:prod": "wrangler deploy --env prod",
-    "db:migrate:staging": "wrangler d1 execute n-launcher-staging --file schema.sql --env staging",
-    "db:migrate:prod": "wrangler d1 execute n-launcher-prod --file schema.sql --env prod",
+    "db:migrate:staging": "wrangler d1 execute n-launcher-staging --remote --file schema.sql",
+    "db:migrate:prod": "wrangler d1 execute n-launcher-prod --remote --file schema.sql --env prod",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

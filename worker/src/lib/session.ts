@@ -58,6 +58,11 @@ export async function createSession(
   return rawToken;
 }
 
+// Key under which a session is stored and rate-limited. The raw token never leaves this module.
+export function tokenHashOf(rawToken: string): Promise<string> {
+  return sha256hex(rawToken);
+}
+
 // Look up a session by the raw token.
 // Returns null when the token is unknown OR when the session has expired.
 export async function getSession(env: Env, rawToken: string): Promise<SessionRow | null> {
