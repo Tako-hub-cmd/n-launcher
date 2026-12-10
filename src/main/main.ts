@@ -10,6 +10,7 @@ import networkConfig from '../../loader/api/network.json';
 import { createApi } from './api';
 import { createWorkerService } from './service';
 import { computeHwid } from './hardware';
+import { sweepOrphanRunDirs } from './payload';
 import type { LauncherService } from '../types';
 
 // Only an unpackaged build is a dev build. No CLI flag can turn dev mode on in a shipped app.
@@ -129,16 +130,21 @@ function createWindow(): BrowserWindow {
 }
 
 /**
- * Login and guild check go to the Worker; the rest is still the mock (no Worker routes yet).
+ * Login and guild check go to the Worker; download/waitForTarget/launch use PayloadManager.
  * NEXUS_SERVICE=mock keeps a dev build fully offline (smoke test); a shipped build ignores it.
+ * Returns { service, dispose } so before-quit can clean up any active PayloadManager.
  */
-function createService(): LauncherService {
-  if (isDev && process.env['NEXUS_SERVICE'] === 'mock') return mockService;
+function createService(): { service: LauncherService; dispose: () => Promise<void> } {
+  if (isDev && process.env['NEXUS_SERVICE'] === 'mock') {
+    return { service: mockService, dispose: async () => {} };
+  }
   const { apiHost, allowedPort } = networkConfig;
   // net.fetch runs through the default session, so lockDownSession's host gate applies to it too.
-  const api = createApi(`https://${apiHost}${allowedPort ? `:${allowedPort}` : ''}`, (url, init) => net.fetch(url, init));
+  const fetchFn = (url: string, init?: RequestInit) => net.fetch(url, init);
+  const api = createApi(`https://${apiHost}${allowedPort ? `:${allowedPort}` : ''}`, fetchFn);
   return createWorkerService(mockService, {
     api,
+    fetchFn,
     openExternal: url => shell.openExternal(url),
     hwid: async () => {
       const h = await computeHwid();
@@ -152,13 +158,16 @@ app.whenReady().then(() => {
   lockDownSession(networkConfig.apiHost, networkConfig.allowedPort);
 
   cleanOrphanedBuilds(loadSettings().lastBuild ?? null);
+  // Sweep decrypted payloads from crashed previous sessions (no current sessionId yet).
+  sweepOrphanRunDirs();
 
   const win = createWindow();
-  const flow = new Flow(createService(), isDev, getScenario(), isDev ? devSamples : null);
-  const dispose = registerIpc(win, flow, indexUrl, isDev ? setScenario : null);
+  const { service, dispose: disposeService } = createService();
+  const flow = new Flow(service, isDev, getScenario(), isDev ? devSamples : null);
+  const disposeIpc = registerIpc(win, flow, indexUrl, isDev ? setScenario : null);
 
   win.webContents.once('did-finish-load', () => void flow.start());
-  win.on('closed', dispose);
+  win.on('closed', disposeIpc);
   void win.loadFile(indexPath);
 
   app.on('second-instance', () => {
@@ -170,7 +179,8 @@ app.whenReady().then(() => {
   // Graceful shutdown: cancel any in-flight operation before the process exits.
   // The named-mutex single-instance lock is released automatically by Electron on exit.
   app.on('before-quit', () => {
-    dispose();
+    disposeIpc();
+    void disposeService();
     // Allow renderer to drain before the window closes.
     if (!win.isDestroyed()) win.close();
   });

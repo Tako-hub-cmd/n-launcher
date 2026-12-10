@@ -545,6 +545,7 @@ export class PayloadManager {
 
       server.on('error', async () => {
         abortReason = { ok: false, error: mkErr('E_INTERNAL') };
+        resolveReady(); // unblock launch() so it can observe the abort
         await this.cleanup();
       });
 

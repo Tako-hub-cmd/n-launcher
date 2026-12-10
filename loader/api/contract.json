@@ -3,7 +3,7 @@
   "_comment": "Machine-generated from src/types/index.ts and src/mock/scenario.ts. The mock service is the reference implementation; keep this file in sync when types change.",
   "version": "1.0.0",
 
-  "screens": ["splash", "login", "guild", "license", "preflight", "download", "ready", "error"],
+  "screens": ["splash", "login", "guild", "license", "preflight", "download", "waiting", "ready", "error"],
 
   "scenarios": {
     "happy": "Normal happy path — boot, login, guild member, valid key, all checks pass, download, launch.",
@@ -58,7 +58,14 @@
     "app:launch": {
       "direction": "renderer→main",
       "args": [],
-      "result": "void"
+      "result": "void",
+      "note": "Triggers waitForTarget (up to 10 min on 'waiting' screen) then spawns the payload. Heartbeat runs in background; E_SESSION_LOST navigates to login."
+    },
+    "app:launch-cancel": {
+      "direction": "renderer→main",
+      "args": [],
+      "result": "void",
+      "note": "Cancels an active waitForTarget; navigates back to 'ready'."
     },
     "app:error-retry": {
       "direction": "renderer→main",
@@ -190,8 +197,8 @@
     "E_BUSY":            { "message": "Eine Prüfung läuft bereits.",                    "recommendation": "Bitte warten und dann erneut versuchen.",                          "inline": false, "retryable": true  },
     "E_FORBIDDEN":        { "message": "Keine Berechtigung für diese Aktion.",              "recommendation": "Wende dich an den Administrator.",                                           "inline": false, "retryable": false },
     "E_NOT_IMPLEMENTED":  { "message": "Funktion noch nicht implementiert.",              "recommendation": "Diese Funktion ist in der aktuellen Version noch nicht verfügbar.",            "inline": false, "retryable": false },
-    "E_MANIFEST_SIGNATURE": { "message": "Manifest-Signatur ungültig.",                  "recommendation": "Starte die Anwendung neu oder installiere sie neu.",                           "inline": false, "retryable": false }
-    "E_PAYLOAD_VERSION":   { "message": "Payload-Version veraltet.",                   "recommendation": "Starte die Anwendung neu und aktualisiere den Launcher.",         "inline": false, "retryable": false },,
+    "E_MANIFEST_SIGNATURE": { "message": "Manifest-Signatur ungültig.",                  "recommendation": "Starte die Anwendung neu oder installiere sie neu.",                           "inline": false, "retryable": false },
+    "E_PAYLOAD_VERSION":   { "message": "Payload-Version veraltet.",                   "recommendation": "Starte die Anwendung neu und aktualisiere den Launcher.",         "inline": false, "retryable": false },
     "E_TARGET_TIMEOUT":   { "message": "Ziel-Prozess nicht gestartet.",                  "recommendation": "Starte DayZ_x64.exe und versuche es erneut.",                                  "inline": false, "retryable": true  },
     "E_SESSION_LOST":     { "message": "Verbindung zum Payload unterbrochen.",            "recommendation": "Starte den Launcher neu.",                                                     "inline": false, "retryable": false },
     "E_PAYLOAD_SIZE":     { "message": "Payload-Größe stimmt nicht überein.",             "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                              "inline": false, "retryable": true  }
@@ -210,6 +217,7 @@
       "license": { "text": "string", "error": "string — empty when no error" },
       "preflight": { "text": "string", "checks": "$PreflightCheck[]", "failed": "boolean" },
       "download": "$DownloadProgress & { text: string }",
+      "waiting": { "text": "string" },
       "ready": { "text": "string", "expiresInDays": "number | null (null = Lifetime)" },
       "error": "$ErrorView | null",
       "dev": { "enabled": "boolean", "scenario": "ScenarioName" }

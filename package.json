@@ -11,7 +11,7 @@
     "build": "npm run generate && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "check:static": "node scripts/check-static.mjs",
-    "test": "node --test worker/test/ test/ discord/",
+    "test": "vitest run",
     "test:smoke": "node scripts/smoke.mjs",
     "verify": "npm run typecheck && npm run build && npm run check:static && npm run test:smoke",
     "pack": "npm run build && electron-builder --dir",
@@ -21,8 +21,14 @@
   "build": {
     "appId": "dev.local.n-launcher",
     "productName": "N Launcher",
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "!dist/**/*.map", "package.json"],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "package.json"
+    ],
     "asar": true,
     "electronFuses": {
       "runAsNode": false,
@@ -33,7 +39,9 @@
       "onlyLoadAppFromAsar": true,
       "grantFileProtocolExtraPrivileges": false
     },
-    "win": { "target": "nsis" }
+    "win": {
+      "target": "nsis"
+    }
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -41,7 +49,8 @@
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "playwright": "^1.65.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^2.1.9"
   },
   "allowScripts": {
     "electron@45.6.2": true,

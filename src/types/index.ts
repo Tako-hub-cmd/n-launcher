@@ -1,8 +1,8 @@
 // Shared types. Must stay free of Node/Electron imports: the renderer bundles this file.
 
-export type ScreenName = 'splash' | 'login' | 'guild' | 'license' | 'preflight' | 'download' | 'ready' | 'error';
+export type ScreenName = 'splash' | 'login' | 'guild' | 'license' | 'preflight' | 'download' | 'waiting' | 'ready' | 'error';
 
-export const SCREENS: readonly ScreenName[] = ['splash', 'login', 'guild', 'license', 'preflight', 'download', 'ready', 'error'];
+export const SCREENS: readonly ScreenName[] = ['splash', 'login', 'guild', 'license', 'preflight', 'download', 'waiting', 'ready', 'error'];
 
 export type ScenarioName =
   | 'success'
@@ -106,6 +106,7 @@ export interface AppState {
   license: { text: string; error: string };
   preflight: { text: string; checks: PreflightCheck[]; failed: boolean };
   download: DownloadProgress & { text: string };
+  waiting: { text: string };
   /** null = lifetime licence. */
   ready: { text: string; expiresInDays: number | null };
   error: ErrorView | null;
@@ -126,7 +127,8 @@ export interface LauncherService {
   requestLicence(): Promise<Result<{ url: string }>>;
   preflight(onCheck: (check: PreflightCheck) => void, resumeFrom?: CheckId): Promise<Result<void>>;
   download(onProgress: (p: DownloadProgress) => void, signal: AbortSignal): Promise<Result<void>>;
-  launch(): Promise<Result<void>>;
+  waitForTarget(signal: AbortSignal): Promise<Result<void>>;
+  launch(onSessionEnd: (error: ServiceError) => void): Promise<Result<void>>;
 }
 
 /** Every IPC route, named and typed once. Preload and main both derive from this. */
@@ -138,6 +140,7 @@ export interface IpcContract {
   'app:request-licence': { args: []; result: void };
   'app:preflight-retry': { args: []; result: void };
   'app:launch': { args: []; result: void };
+  'app:launch-cancel': { args: []; result: void };
   'app:error-retry': { args: []; result: void };
   'app:error-back': { args: []; result: void };
   'window:minimize': { args: []; result: void };
@@ -158,6 +161,7 @@ export interface Bridge {
   requestLicence(): Promise<void>;
   retryPreflight(): Promise<void>;
   launch(): Promise<void>;
+  cancelWait(): Promise<void>;
   retryFromError(): Promise<void>;
   backFromError(): Promise<void>;
   minimize(): Promise<void>;

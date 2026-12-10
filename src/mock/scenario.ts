@@ -158,8 +158,15 @@ export const mockService: LauncherService = {
     return ok(undefined);
   },
 
-  async launch() {
+  async waitForTarget(_signal) {
+    await wait(1200);
+    return ok(undefined);
+  },
+
+  async launch(onSessionEnd) {
     await wait(900);
+    // Simulate session ending after 3 seconds (mock only).
+    setTimeout(() => onSessionEnd({ code: 'E_SESSION_LOST', message: 'Sitzung beendet.' }), 3000);
     return ok(undefined);
   },
 };
@@ -188,6 +195,7 @@ export const devSamples: Record<ScreenName, Partial<AppState>> = {
     preflight: { text: `${ERRORS.preflight.code} · ${ERRORS.preflight.message}`, checks: sampleChecks(), failed: true },
   },
   download: { download: { ...progress(TOTAL_BYTES * 0.42, 71_000_000, 'pending'), text: 'Dateien werden heruntergeladen…' } },
+  waiting: { waiting: { text: 'Starte DayZ und tritt einem Server bei.' } },
   ready: { ready: { text: 'Installation geprüft und bereit.', expiresInDays: 27 } },
   error: { error: { ...ERRORS.network, canRetry: true, canGoBack: true } },
 };

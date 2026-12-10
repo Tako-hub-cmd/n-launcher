@@ -16,6 +16,7 @@ const bridge: Bridge = {
   requestLicence: () => invoke('app:request-licence'),
   retryPreflight: () => invoke('app:preflight-retry'),
   launch: () => invoke('app:launch'),
+  cancelWait: () => invoke('app:launch-cancel'),
   retryFromError: () => invoke('app:error-retry'),
   backFromError: () => invoke('app:error-back'),
   minimize: () => invoke('window:minimize'),

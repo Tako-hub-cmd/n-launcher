@@ -61,6 +61,7 @@ export function registerIpc(
   });
   handle('app:preflight-retry', noArgs, () => flow.retryPreflight());
   handle('app:launch', noArgs, () => { void flow.launch(); });
+  handle('app:launch-cancel', noArgs, () => flow.cancelWait());
   handle('app:error-retry', noArgs, () => flow.errorRetry());
   handle('app:error-back', noArgs, () => flow.errorBack());
   handle('window:minimize', noArgs, () => win.minimize());

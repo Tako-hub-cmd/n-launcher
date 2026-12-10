@@ -43,6 +43,7 @@ function initialState(devEnabled: boolean, scenario: ScenarioName): AppState {
     license: { text: '', error: '' },
     preflight: { text: '', checks: pendingChecks(), failed: false },
     download: { ...emptyDownload(), text: '' },
+    waiting: { text: '' },
     ready: { text: '', expiresInDays: 0 },
     error: null,
     dev: { enabled: devEnabled, scenario },
@@ -362,20 +363,58 @@ export class Flow {
   async launch(): Promise<void> {
     if (this.state.screen !== 'ready' || this.state.busy) return;
     const t = this.cancel();
-    this.set({ busy: true, ready: { ...this.state.ready, text: 'Wird gestartet…' } });
-    let r;
+    const abort = new AbortController();
+    this.abort = abort;
+
+    // Phase 1: waitForTarget — up to 10 minutes; shown on 'waiting' screen.
+    this.set({ busy: true, screen: 'waiting', waiting: { text: 'Starte DayZ und tritt einem Server bei.' } });
+    const waitResult = await this.service.waitForTarget(abort.signal);
+    if (!this.alive(t)) return;
+    if (!waitResult.ok) {
+      // E_TARGET_TIMEOUT → show on error screen with retry (which re-launches) and back (to ready).
+      this.showError(waitResult.error, () => void this.launch(), () => {
+        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
+      });
+      return;
+    }
+
+    // Phase 2: launch — must complete within SERVICE_TIMEOUT_MS.
+    let r: import('../types').Result<void>;
     try {
-      r = await withTimeout(this.service.launch());
+      r = await withTimeout(
+        this.service.launch(err => {
+          // E_SESSION_LOST arrives out-of-band after the game session ends.
+          // The session is dead — only a new login helps.
+          if (this.alive(t)) this.toLogin();
+          else void err; // suppress unused warning
+        }),
+      );
     } catch {
       if (!this.alive(t)) return;
-      this.set({ busy: false, ready: { ...this.state.ready, text: `${E_TIMEOUT.code} · ${E_TIMEOUT.message}` } });
+      this.showError(E_TIMEOUT, () => void this.launch(), () => {
+        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
+      });
       return;
     }
     if (!this.alive(t)) return;
-    this.set({
-      busy: false,
-      ready: { ...this.state.ready, text: r.ok ? 'Gestartet.' : `${r.error.code} · ${r.error.message}` },
-    });
+    if (!r.ok) {
+      this.showError(r.error, () => void this.launch(), () => {
+        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
+      });
+      return;
+    }
+
+    // Payload is running; stay on 'waiting' until heartbeat ends (session lost → toLogin).
+    this.set({ busy: false, waiting: { text: 'DayZ läuft. Viel Spaß!' } });
+  }
+
+  /** Cancels an active waitForTarget; navigates back to 'ready'. */
+  cancelWait(): void {
+    if (this.state.screen !== 'waiting') return;
+    // cancel() increments generation and aborts the AbortController.
+    // launch() will exit via !alive(t) without updating state, so we must do it here.
+    this.cancel();
+    this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
   }
 
   errorRetry(): void {
