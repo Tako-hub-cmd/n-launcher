@@ -156,7 +156,7 @@ test('fetchManifest: version below stored floor (ratchet) → E_PAYLOAD_VERSION'
   assert.equal(r.error.code, 'E_PAYLOAD_VERSION');
 });
 
-test('fetchManifest: ratchet advances to accepted version', async () => {
+test('materialize: ratchet advances to accepted version (not in fetchManifest)', async () => {
   let stored = '0.0.0';
   const fields = makeManifestFields({ version: '1.0.0' });
   const manifest = signManifest(fields);
@@ -170,7 +170,12 @@ test('fetchManifest: ratchet advances to accepted version', async () => {
   const r = await manager.fetchManifest();
   await w.close();
   assert.equal(r.ok, true);
-  assert.equal(stored, '1.0.0', 'ratchet should advance to accepted version');
+  assert.equal(stored, '0.0.0', 'ratchet must not advance in fetchManifest — a failed download cannot lock out the previous version');
+
+  const matResult = await manager.materialize(Buffer.alloc(4));
+  assert.equal(matResult.ok, true);
+  assert.equal(stored, '1.0.0', 'ratchet should advance after materialize');
+  await manager.cleanup();
 });
 
 test('tampered manifest: E_MANIFEST_SIGNATURE before any download request', async () => {

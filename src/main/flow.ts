@@ -59,6 +59,7 @@ export class Flow {
   private guildPollTimer: ReturnType<typeof setTimeout> | null = null;
   private onErrorRetry: (() => void) | null = null;
   private onErrorBack: (() => void) | null = null;
+  private hasRun = false;
   private lastFailedCheckId: CheckId | undefined = undefined;
 
   constructor(
@@ -327,41 +328,57 @@ export class Flow {
     }, 450);
   }
 
-  private async runDownload(): Promise<void> {
-    const t = this.cancel();
-    const abort = new AbortController();
-    this.abort = abort;
-    this.set({ busy: true, screen: 'download', download: { ...emptyDownload(), text: 'Verbindung wird aufgebaut…' } });
-    let r;
-    try {
-      r = await this.service.download(p => {
-        if (!this.alive(t)) return;
-        const text =
-          p.checksum === 'verifying' ? 'Prüfsumme wird verifiziert…'
-          : p.checksum === 'valid' ? 'Download vollständig und geprüft.'
-          : p.checksum === 'invalid' ? 'Prüfsumme stimmt nicht überein.'
-          : 'Dateien werden heruntergeladen…';
-        this.set({ download: { ...p, text } });
-      }, abort.signal);
-    } catch {
-      if (!this.alive(t)) return; // navigated away — expected abort
-      this.set({ busy: false });
-      this.showError(E_TIMEOUT, () => void this.runDownload(), () => void this.runPreflight());
-      return;
-    }
-    if (!this.alive(t)) return;
-    if (!r.ok) {
-      this.showError(r.error, () => void this.runDownload(), () => void this.runPreflight());
-      return;
-    }
-    setTimeout(() => {
-      if (!this.alive(t)) return;
-      this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: 'Installation geprüft und bereit.' } });
-    }, 500);
+  private runDownload(awaitReady = false): Promise<void> {
+    let resolveOuter!: () => void;
+    const outer = new Promise<void>(res => { resolveOuter = res; });
+
+    void (async () => {
+      const t = this.cancel();
+      const abort = new AbortController();
+      this.abort = abort;
+      this.set({ busy: true, screen: 'download', download: { ...emptyDownload(), text: 'Verbindung wird aufgebaut…' } });
+      let r;
+      try {
+        r = await this.service.download(p => {
+          if (!this.alive(t)) return;
+          const text =
+            p.checksum === 'verifying' ? 'Prüfsumme wird verifiziert…'
+            : p.checksum === 'valid' ? 'Download vollständig und geprüft.'
+            : p.checksum === 'invalid' ? 'Prüfsumme stimmt nicht überein.'
+            : 'Dateien werden heruntergeladen…';
+          this.set({ download: { ...p, text } });
+        }, abort.signal);
+      } catch {
+        resolveOuter();
+        if (!this.alive(t)) return; // navigated away — expected abort
+        this.set({ busy: false });
+        this.showError(E_TIMEOUT, () => void this.runDownload(), () => void this.runPreflight());
+        return;
+      }
+      if (!this.alive(t)) { resolveOuter(); return; }
+      if (!r.ok) {
+        resolveOuter();
+        this.showError(r.error, () => void this.runDownload(), () => void this.runPreflight());
+        return;
+      }
+      if (!awaitReady) resolveOuter();
+      setTimeout(() => {
+        if (!this.alive(t)) { if (awaitReady) resolveOuter(); return; }
+        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: 'Installation geprüft und bereit.' } });
+        this.hasRun = true;
+        if (awaitReady) resolveOuter();
+      }, 500);
+    })();
+
+    return outer;
   }
 
   async launch(): Promise<void> {
-    if (this.state.screen !== 'ready' || this.state.busy) return;
+    if ((this.state.screen !== 'ready' && this.state.screen !== 'error') || this.state.busy) return;
+    if (!this.hasRun) {
+      await this.runDownload(true);
+      if (!this.hasRun || this.state.screen !== 'ready') return;
+    }
     const t = this.cancel();
     const abort = new AbortController();
     this.abort = abort;
@@ -371,13 +388,8 @@ export class Flow {
     const waitResult = await this.service.waitForTarget(abort.signal);
     if (!this.alive(t)) return;
     if (!waitResult.ok) {
-      // After waitForTarget fails the service has already nulled currentRun.
-      // Retry must re-download so a fresh currentRun is in place before launch() runs.
-      this.showError(waitResult.error, () => {
-        void this.runDownload().then(() => {
-          if (this.state.screen === 'ready') void this.launch();
-        });
-      }, () => {
+      this.hasRun = false; // service already nulled currentRun
+      this.showError(waitResult.error, () => void this.launch(), () => {
         this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
       });
       return;
@@ -419,6 +431,7 @@ export class Flow {
     // cancel() increments generation and aborts the AbortController.
     // launch() will exit via !alive(t) without updating state, so we must do it here.
     this.cancel();
+    this.hasRun = false; // service will null currentRun when it sees the abort
     this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
   }
 
@@ -466,6 +479,7 @@ export class Flow {
   jumpTo(screen: ScreenName): void {
     if (!this.samples) return;
     this.cancel();
+    this.hasRun = screen === 'ready' || screen === 'waiting';
     const base = initialState(this.state.dev.enabled, this.state.dev.scenario);
     if (screen === 'error') {
       this.onErrorRetry = () => void this.runDownload();

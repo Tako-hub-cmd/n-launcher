@@ -241,11 +241,6 @@ export class PayloadManager {
       return { ok: false, error: mkErr('E_PAYLOAD_VERSION') };
     }
 
-    // Ratchet the floor up so a replay of this version is the worst case.
-    if (semverCompare(raw.version, storedMin) > 0) {
-      this.setStoredMinVersion(raw.version);
-    }
-
     this.manifest = raw;
     return { ok: true, value: raw };
   }
@@ -354,6 +349,11 @@ export class PayloadManager {
       const filePath = path.join(runDir, filename);
       fs.writeFileSync(filePath, buf);
       this.materializedPath = filePath;
+      // Ratchet after the payload is on disk — a failed download cannot lock out the previous version.
+      if (this.manifest) {
+        const stored = this.getStoredMinVersion();
+        if (semverCompare(this.manifest.version, stored) > 0) this.setStoredMinVersion(this.manifest.version);
+      }
       return { ok: true, value: filePath };
     } catch {
       return { ok: false, error: mkErr('E_INTERNAL') };
