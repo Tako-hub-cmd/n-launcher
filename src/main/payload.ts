@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { exec, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import type { ApiClient, FetchFn } from './api';
 import { toServiceError } from './api';
@@ -65,6 +65,10 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 // Windows: TerminateProcess does not immediately release file handles — retry unlink.
 const UNLINK_RETRIES = 20;
 const UNLINK_RETRY_MS = 100;
+// A download that receives nothing for this long is aborted (instead of hanging forever).
+const DOWNLOAD_STALL_MS = 30_000;
+// The local heartbeat endpoints take tiny JSON bodies only.
+const HEARTBEAT_MAX_BODY = 4096;
 
 // Error codes from /session/validate that mean "backend is temporarily unavailable".
 // All other non-ok codes (E_TOKEN_EXPIRED, E_HWID_MISMATCH, E_BANNED, E_LICENCE_*) are fatal.
@@ -116,13 +120,57 @@ function canonicalize(obj: Record<string, unknown>): Buffer {
   return Buffer.from(JSON.stringify(sorted), 'utf8');
 }
 
+/** Absolute path of a System32 tool, so a planted tasklist.exe in the working folder or PATH is never run. */
+export function system32(exe: string): string {
+  const root = process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows';
+  return path.join(root, 'System32', exe);
+}
+
 async function defaultIsRunning(name: string): Promise<boolean> {
   return new Promise(resolve => {
-    exec(`tasklist /FI "IMAGENAME eq ${name}" /FO CSV /NH`, (error, stdout) => {
-      if (error) { resolve(false); return; }
-      resolve(stdout.toLowerCase().includes(name.toLowerCase()));
-    });
+    // execFile, no shell: the image name is passed as one argument and never parsed by cmd.exe.
+    execFile(system32('tasklist.exe'), ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'],
+      { windowsHide: true, timeout: 5000 }, (error, stdout) => {
+        if (error) { resolve(false); return; }
+        // A matching row starts with the quoted image name; the "no tasks" notice does not.
+        resolve(stdout.split(/\r?\n/).some(l => l.toLowerCase().startsWith(`"${name.toLowerCase()}"`)));
+      });
   });
+}
+
+/** Constant-time comparison of a received value with a secret (nonce, beat token). */
+function secretEquals(received: unknown, secret: string): boolean {
+  if (typeof received !== 'string') return false;
+  const a = Buffer.from(received, 'utf8');
+  const b = Buffer.from(secret, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Environment of the payload: only what a Windows program needs to run, plus the NEXUS_ values.
+ * Nothing else from the launcher's environment (tokens, keys, NODE_OPTIONS, ELECTRON_*) is passed on.
+ */
+const PAYLOAD_ENV_KEYS = [
+  'SystemRoot', 'windir', 'SystemDrive', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC',
+  'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'PROGRAMDATA', 'ProgramFiles', 'ProgramFiles(x86)',
+  'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS',
+];
+
+export function payloadEnv(base: NodeJS.ProcessEnv, nexus: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const lower = new Map(Object.keys(base).map(k => [k.toLowerCase(), k]));
+  for (const k of PAYLOAD_ENV_KEYS) {
+    const real = lower.get(k.toLowerCase());
+    const v = real !== undefined ? base[real] : undefined;
+    if (v !== undefined) out[k] = v;
+  }
+  return { ...out, ...nexus };
+}
+
+/** Maps a file-system error to the code the user can act on. */
+function fsErrorCode(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOSPC' || code === 'EDQUOT' ? 'E_DISK_SPACE' : 'E_INTERNAL';
 }
 
 async function unlinkRetry(filePath: string): Promise<void> {
@@ -274,13 +322,29 @@ export class PayloadManager {
     );
     if (!urlResult.ok) return urlResult as Result<Buffer>;
 
+    // Our own controller: aborted by the caller's signal or by the stall watchdog.
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => ctl.abort(), DOWNLOAD_STALL_MS);
+    };
+    const done = () => { clearTimeout(stallTimer); signal.removeEventListener('abort', onAbort); };
+
     let res: Response;
     try {
-      res = await this.deps.fetchFn(urlResult.value.url, { signal });
+      armStall();
+      res = await this.deps.fetchFn(urlResult.value.url, { signal: ctl.signal });
     } catch {
+      done();
       return { ok: false, error: mkErr('E_TIMEOUT') };
     }
-    if (!res.ok || !res.body) return { ok: false, error: mkErr('E_INTERNAL') };
+    if (!res.ok || !res.body) { done(); return { ok: false, error: mkErr('E_INTERNAL') }; }
+    // A declared length other than the signed size is refused before reading anything.
+    const declared = res.headers.get('content-length');
+    if (declared !== null && Number(declared) !== size) { done(); return { ok: false, error: mkErr('E_PAYLOAD_SIZE') }; }
 
     const startTime = Date.now();
     const chunks: Buffer[] = [];
@@ -289,11 +353,14 @@ export class PayloadManager {
     try {
       const reader = (res.body as ReadableStream<Uint8Array>).getReader();
       for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (signal.aborted) return { ok: false, error: mkErr('E_INTERNAL') };
-        chunks.push(Buffer.from(value));
+        armStall();
+        const { done: end, value } = await reader.read();
+        if (end) break;
+        if (signal.aborted) { done(); return { ok: false, error: mkErr('E_INTERNAL') }; }
         received += value.byteLength;
+        // Never buffer more than the signed size: a hostile or broken server cannot fill memory.
+        if (received > size) { done(); ctl.abort(); return { ok: false, error: mkErr('E_PAYLOAD_SIZE') }; }
+        chunks.push(Buffer.from(value));
         const elapsed = (Date.now() - startTime) / 1000;
         this.deps.onProgress?.({
           receivedBytes: received,
@@ -304,10 +371,13 @@ export class PayloadManager {
         });
       }
     } catch {
+      done();
+      // Stalled, cancelled or a broken stream: all reported as a timeout, as before.
       return { ok: false, error: mkErr('E_TIMEOUT') };
     }
+    done();
 
-    const buf = Buffer.concat(chunks);
+    const buf = Buffer.concat(chunks, received);
     if (buf.length !== size) return { ok: false, error: mkErr('E_PAYLOAD_SIZE') };
 
     // sha256 is the only file-integrity anchor after decryption strips the AEAD tag.
@@ -361,10 +431,20 @@ export class PayloadManager {
         'Nexus',
       );
       const runDir = path.join(nexusBase, 'run', this.deps.sessionId);
-      fs.mkdirSync(runDir, { recursive: true });
+      fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
       const filename = crypto.randomBytes(8).toString('hex') + '.bin';
       const filePath = path.join(runDir, filename);
-      fs.writeFileSync(filePath, buf);
+      // Written to a temporary name first and renamed when complete, so a full disk or a crash
+      // never leaves a truncated file under the final name. 'wx': never follow or reuse a file
+      // someone placed there.
+      const tmpPath = `${filePath}.part`;
+      try {
+        fs.writeFileSync(tmpPath, buf, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(tmpPath, filePath);
+      } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch { /* not written */ }
+        return { ok: false, error: mkErr(fsErrorCode(err)) };
+      }
       this.materializedPath = filePath;
       // Ratchet after the payload is on disk — a failed download cannot lock out the previous version.
       if (this.manifest) {
@@ -372,8 +452,8 @@ export class PayloadManager {
         if (semverCompare(this.manifest.version, stored) > 0) this.setStoredMinVersion(this.manifest.version);
       }
       return { ok: true, value: filePath };
-    } catch {
-      return { ok: false, error: mkErr('E_INTERNAL') };
+    } catch (err) {
+      return { ok: false, error: mkErr(fsErrorCode(err)) };
     }
   }
 
@@ -404,28 +484,57 @@ export class PayloadManager {
     if (this.heartbeatPort === null && this.heartbeatReady !== null) {
       await this.heartbeatReady;
     }
+    let logFd: number | null = null;
     try {
-      const logFd = fs.openSync(this.deps.logPath, 'a');
+      fs.mkdirSync(path.dirname(this.deps.logPath), { recursive: true });
+      logFd = fs.openSync(this.deps.logPath, 'a');
       const child = spawn(filePath, [], {
         detached: true,
+        windowsHide: true,
         stdio: ['ignore', logFd, logFd],
-        env: {
-          ...process.env,
+        env: payloadEnv(process.env, {
           NEXUS_SESSION: env['NEXUS_SESSION'] ?? this.deps.sessionToken,
           NEXUS_NONCE: env['NEXUS_NONCE'] ?? this.deps.nonce,
           NEXUS_ENDPOINT: env['NEXUS_ENDPOINT'] ?? this.deps.endpoint,
           ...(this.heartbeatPort !== null
             ? { NEXUS_HEARTBEAT_PORT: String(this.heartbeatPort) }
             : {}),
-        },
+        }),
+      });
+      // A start failure (missing file, blocked by policy, …) arrives as an 'error' event, not a
+      // throw. Without a listener it would crash the launcher; here it fails the launch instead.
+      const started = await new Promise<boolean>(resolve => {
+        child.once('spawn', () => resolve(true));
+        child.once('error', () => resolve(false));
       });
       fs.closeSync(logFd);
+      logFd = null;
+      if (!started) return { ok: false, error: mkErr('E_INTERNAL') };
+      child.on('error', () => { /* later errors (kill on a dead process): ignored */ });
+      child.once('exit', code => {
+        this.payloadProcess = null;
+        this.onPayloadExit?.(code);
+      });
       child.unref();
       this.payloadProcess = child;
       return { ok: true, value: undefined };
-    } catch {
-      return { ok: false, error: mkErr('E_INTERNAL') };
+    } catch (err) {
+      if (logFd !== null) { try { fs.closeSync(logFd); } catch { /* closed */ } }
+      return { ok: false, error: mkErr(fsErrorCode(err)) };
     }
+  }
+
+  /** Set by heartbeat(): ends the session as soon as the payload process exits. */
+  private onPayloadExit: ((code: number | null) => void) | null = null;
+  /** Set by heartbeat(): restarts the missing-beat deadline. */
+  private restartDeadline: (() => void) | null = null;
+
+  /**
+   * After sleep or hibernation the payload had no chance to beat; give it a full window
+   * instead of ending the session for beats that could not be sent.
+   */
+  resumeFromSleep(): void {
+    this.restartDeadline?.();
   }
 
   // ── heartbeat ─────────────────────────────────────────────────────────────
@@ -482,19 +591,41 @@ export class PayloadManager {
         }, ms);
       };
 
+      this.restartDeadline = () => setDeadline(HEARTBEAT_DEAD_MS);
+
+      // The payload exited: a clean exit ends the session quietly, a crash reports it at once
+      // (instead of waiting HEARTBEAT_DEAD_MS for missing beats).
+      this.onPayloadExit = code => {
+        if (code !== 0) abortReason = { ok: false, error: mkErr('E_SESSION_LOST') };
+        void this.cleanup();
+      };
+
       // Beat token issued on /hello, consumed (single-use) on /beat.
       let beatToken: string | null = null;
       let beatTokenExpiry = 0;
 
       const server = http.createServer((req, res) => {
+        // Only local programs that address us by our exact loopback address. A web page that
+        // points a hostname at 127.0.0.1 (DNS rebinding) sends another Host and an Origin.
+        if (req.headers.host !== `127.0.0.1:${this.heartbeatPort}` || req.headers.origin !== undefined) {
+          res.writeHead(403).end();
+          req.resume();
+          return;
+        }
         let body = '';
-        req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+        let size = 0;
+        req.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > HEARTBEAT_MAX_BODY) { res.writeHead(413).end(); req.destroy(); return; }
+          body += chunk.toString();
+        });
         req.on('end', async () => {
+          if (size > HEARTBEAT_MAX_BODY) return;
 
           if (req.method === 'POST' && req.url === '/hello') {
             let parsed: Record<string, unknown> = {};
             try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* ignore */ }
-            if (parsed['nonce'] !== this.deps.nonce) {
+            if (!secretEquals(parsed['nonce'], this.deps.nonce)) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: false }));
               return;
@@ -508,7 +639,7 @@ export class PayloadManager {
           } else if (req.method === 'POST' && req.url === '/beat') {
             let parsed: Record<string, unknown> = {};
             try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* ignore */ }
-            if (!beatToken || parsed['token'] !== beatToken || Date.now() > beatTokenExpiry) {
+            if (!beatToken || !secretEquals(parsed['token'], beatToken) || Date.now() > beatTokenExpiry) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: false }));
               return;
@@ -599,6 +730,8 @@ export class PayloadManager {
   async cleanup(): Promise<void> {
     if (this.cleanedUp) return;
     this.cleanedUp = true;
+    this.onPayloadExit = null;
+    this.restartDeadline = null;
 
     if (this.payloadProcess) {
       try { this.payloadProcess.kill(); } catch { /* already dead */ }

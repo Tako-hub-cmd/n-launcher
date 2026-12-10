@@ -21,7 +21,7 @@ const CONFIG = {
 // Fake for Turnstile siteverify and the Discord API. `turnstile` and `discord` decide the answers.
 function fakeFetch() {
   const state = {
-    turnstile: () => ({ status: 200, json: { success: true } }),
+    turnstile: () => ({ status: 200, json: { success: true, hostname: new URL(BASE).hostname } }),
     discord: () => ({ status: 204 }),
     siteverify: [],
     discordCalls: [],
@@ -266,6 +266,18 @@ test('GET /verify with a missing, malformed, unknown or expired token -> 410 pag
 });
 
 // ---- POST /verify ----------------------------------------------------------------------------
+
+test('POST /verify: Turnstile solved on another hostname -> 400, no role call', async () => {
+  const t = await setup();
+  const f = fakeFetch();
+  f.state.turnstile = () => ({ status: 200, json: { success: true, hostname: 'evil.example' } });
+  try {
+    const token = await t.newToken();
+    const r = await t.post({ t: token, 'cf-turnstile-response': 'foreign' });
+    assert.equal(r.status, 400);
+    assert.equal(f.state.discordCalls.length, 0);
+  } finally { f.restore(); }
+});
 
 test('POST /verify: Turnstile fails -> 400 with the widget again, token kept, no role call', async () => {
   const t = await setup();

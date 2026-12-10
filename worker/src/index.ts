@@ -1,4 +1,4 @@
-import { apiError } from './errors.js';
+import { ApiException, apiError } from './errors.js';
 import { handleCallback, handleLogout, handleRefresh, handleStart } from './routes/auth.js';
 import { handleInteraction } from './routes/interactions.js';
 import { handleRedeem } from './routes/licence.js';
@@ -6,6 +6,7 @@ import { handleHealth } from './routes/health.js';
 import { handleValidate } from './routes/session.js';
 import { handleTicketRequest } from './routes/tickets.js';
 import { handleVerifyPage } from './routes/verify.js';
+import { purgeExpired } from './lib/session.js';
 import type { Env } from './types.js';
 
 const CORS_HEADERS = {
@@ -54,8 +55,13 @@ export default {
         response = Response.json({ ok: false, error: { code: 'E_NOT_FOUND', message: 'Not found' } }, { status: 404 });
       }
     } catch (err) {
-      console.error('Unhandled error:', err);
-      response = apiError('E_INTERNAL', 'Internal server error');
+      if (err instanceof ApiException) {
+        response = apiError(err.code, err.message);
+      } else {
+        // Name only: error messages can carry request data.
+        console.error(`Unhandled error (${err instanceof Error ? err.name : 'unknown'})`);
+        response = apiError('E_INTERNAL', 'Internal server error');
+      }
     }
 
     // Attach CORS headers to every response.
@@ -65,5 +71,11 @@ export default {
       status: response.status,
       headers: newHeaders,
     });
+  },
+
+  // Daily cron (wrangler.toml [triggers]): removes ended sessions and old IP addresses.
+  async scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const r = await purgeExpired(env, Math.floor(Date.now() / 1000));
+    console.log(`purge: ${r.sessions} sessions, ${r.audit} audit rows anonymised`);
   },
 } satisfies ExportedHandler<Env>;

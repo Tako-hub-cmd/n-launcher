@@ -2,8 +2,54 @@ import { ApiException, apiError } from '../errors.js';
 import { getGuildMember } from '../lib/discord.js';
 import { licenceState } from '../lib/licence.js';
 import { checkRateLimit } from '../lib/kv.js';
-import { appendAudit, getSession, tokenHashOf } from '../lib/session.js';
-import type { Env } from '../types.js';
+import {
+  HWID_RE, appendAudit, bindSessionHwid, discordAccessToken, getSession, tokenHashOf,
+} from '../lib/session.js';
+import type { DiscordMember, Env, SessionRow } from '../types.js';
+
+export type Authed =
+  | { ok: true; session: SessionRow; token: string; hwid: string }
+  | { ok: false; response: Response };
+
+/**
+ * Common gate of the launcher routes (validate, redeem, tickets):
+ * Bearer session → rate limit (before anything that writes) → X-HWID present, well-formed and
+ * equal to the session's device. A session made without a device is bound to the first one
+ * that uses it, so a copied token never works on a second machine.
+ */
+export async function authenticate(request: Request, env: Env, mismatchAction: string): Promise<Authed> {
+  const fail = (response: Response): Authed => ({ ok: false, response });
+  const token = extractBearer(request);
+  if (!token) return fail(apiError('E_AUTH_CODE', 'Authorization: Bearer <token> required'));
+
+  const session = await getSession(env, token);
+  if (!session) return fail(apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again'));
+
+  if (!await checkRateLimit(env, await tokenHashOf(token), clientIp(request))) {
+    return fail(apiError('E_RATE_LIMIT', 'Too many requests — slow down'));
+  }
+
+  const hwid = request.headers.get('x-hwid')?.trim().toLowerCase() ?? '';
+  if (!hwid) return fail(apiError('E_HWID_MISMATCH', 'X-HWID header is required'));
+  const matches = session.hwid === null
+    ? HWID_RE.test(hwid) && await bindSessionHwid(env, session, hwid)
+    : session.hwid === hwid;
+  if (!matches) {
+    await appendAudit(env, session.discord_id, mismatchAction, request);
+    return fail(apiError('E_HWID_MISMATCH', 'Hardware ID does not match the session'));
+  }
+  return { ok: true, session, token, hwid };
+}
+
+/**
+ * Fresh membership of the user, read with their own Discord token.
+ * 'gone' when the stored token can no longer be opened (secret rotated): the user logs in again.
+ */
+export async function currentMember(env: Env, session: SessionRow): Promise<DiscordMember | null | 'gone'> {
+  const access = await discordAccessToken(env, session);
+  if (!access) return 'gone';
+  return getGuildMember(access, env.GUILD_ID);
+}
 
 export function extractBearer(request: Request): string | null {
   const auth = request.headers.get('authorization');
@@ -24,33 +70,14 @@ export function clientIp(request: Request): string | null {
 // Rate-limited per token (20 req/min) and per IP (100 req/min).
 // Audit is written only on errors and state changes, not on routine success.
 export async function handleValidate(request: Request, env: Env): Promise<Response> {
-  const token = extractBearer(request);
-  if (!token) return apiError('E_AUTH_CODE', 'Authorization: Bearer <token> required');
-
-  const session = await getSession(env, token);
-  if (!session) return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
-
-  // HWID must be present and must match the value bound at login.
-  const hwid = request.headers.get('x-hwid')?.trim() ?? null;
-  if (!hwid) {
-    return apiError('E_HWID_MISMATCH', 'X-HWID header is required');
-  }
-  if (session.hwid !== null && session.hwid !== hwid) {
-    await appendAudit(env, session.discord_id, 'validate_hwid_mismatch', request);
-    return apiError('E_HWID_MISMATCH', 'Hardware ID does not match the session');
-  }
-
-  // Rate limit: 20/min per token, 100/min per IP.
-  const tokenHash = await tokenHashOf(token);
-  const ip = clientIp(request);
-  const allowed = await checkRateLimit(env, tokenHash, ip);
-  if (!allowed) {
-    return apiError('E_RATE_LIMIT', 'Too many validate requests — slow down');
-  }
+  const auth = await authenticate(request, env, 'validate_hwid_mismatch');
+  if (!auth.ok) return auth.response;
+  const { session, hwid } = auth;
 
   try {
     // Always fetch fresh membership data — no cross-session caching.
-    const member = await getGuildMember(session.discord_access_token, env.GUILD_ID);
+    const member = await currentMember(env, session);
+    if (member === 'gone') return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
 
     if (!member) {
       // Audit only on error state.

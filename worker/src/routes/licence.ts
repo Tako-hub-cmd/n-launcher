@@ -1,9 +1,9 @@
 import { apiError, type ApiErrorCode } from '../errors.js';
 import { normalizeKey, redeemKey } from '../lib/licence.js';
-import { checkRateLimit } from '../lib/kv.js';
-import { appendAudit, getSession, tokenHashOf } from '../lib/session.js';
+import { readJsonBody } from '../lib/body.js';
+import { appendAudit } from '../lib/session.js';
 import type { Env } from '../types.js';
-import { clientIp, extractBearer } from './session.js';
+import { authenticate, currentMember } from './session.js';
 
 const REDEEM_MAX_FAILURES = 5;
 const REDEEM_WINDOW_S = 600;
@@ -23,28 +23,18 @@ function keyHintOf(raw: string): string | null {
 // Every failed attempt is audited with key_hint only; redeemKey audits the successes. Blocked attempts
 // are audited once per window.
 export async function handleRedeem(request: Request, env: Env): Promise<Response> {
-  const token = extractBearer(request);
-  if (!token) return apiError('E_AUTH_CODE', 'Authorization: Bearer <token> required');
+  const auth = await authenticate(request, env, 'redeem_hwid_mismatch');
+  if (!auth.ok) return auth.response;
+  const { session, hwid } = auth;
 
-  const session = await getSession(env, token);
-  if (!session) return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
-
-  const hwid = request.headers.get('x-hwid')?.trim() ?? null;
-  if (!hwid) return apiError('E_HWID_MISMATCH', 'X-HWID header is required');
-  if (session.hwid !== null && session.hwid !== hwid) {
-    await appendAudit(env, session.discord_id, 'redeem_hwid_mismatch', request);
-    return apiError('E_HWID_MISMATCH', 'Hardware ID does not match the session');
-  }
-
-  // Generic request limiter (per token and IP), same as /session/validate.
-  const allowed = await checkRateLimit(env, await tokenHashOf(token), clientIp(request));
-  if (!allowed) return apiError('E_RATE_LIMIT', 'Too many requests — slow down');
+  // Only members redeem keys: a key must not be bound to an account that left the server.
+  const member = await currentMember(env, session);
+  if (member === 'gone') return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
+  if (!member) return apiError('E_GUILD_MISSING', 'Join the Discord server first');
 
   let rawKey = '';
-  try {
-    const body = await request.json() as { key?: unknown };
-    if (typeof body?.key === 'string') rawKey = body.key.slice(0, 64);
-  } catch { /* handled as an invalid key below */ }
+  const body = await readJsonBody<{ key?: unknown }>(request);
+  if (typeof body?.key === 'string') rawKey = body.key.slice(0, 64);
 
   const discordId = session.discord_id;
   // Sliding log of failures: one KV slot per failure, each expiring 600 s after ITS OWN failure

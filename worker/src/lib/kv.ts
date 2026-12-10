@@ -1,4 +1,4 @@
-import type { Env } from '../types.js';
+import type { Env, RateLimiter } from '../types.js';
 
 const OAUTH_TTL_S = 600;   // 10 min — PKCE state+verifier lifetime
 const RL_WINDOW_S = 60;    // rate-limit window
@@ -55,6 +55,22 @@ export async function hitRateLimit(env: Env, key: string, max: number, windowS: 
   return true;
 }
 
+/**
+ * One check against a Workers Rate Limiting binding (in memory at Cloudflare's edge, no KV write,
+ * so no KV quota is used up by the launcher's heartbeat). Fails open when the binding errors:
+ * a broken limiter must not lock every user out.
+ */
+async function edgeLimit(rl: RateLimiter, key: string): Promise<boolean> {
+  try { return (await rl.limit({ key })).success; } catch { return true; }
+}
+
+/** Unauthenticated entry points (OAuth start): per IP, 10 per minute. */
+export async function checkAuthStartLimit(env: Env, ip: string | null): Promise<boolean> {
+  const key = ip ?? 'unknown';
+  if (env.RL_AUTH) return edgeLimit(env.RL_AUTH, key);
+  return hitRateLimit(env, `rl:auth:${key}`, 10, RL_WINDOW_S);
+}
+
 // Returns true when the request is within rate limits.
 // Per-token: 20 req/min. Per-IP: 100 req/min.
 export async function checkRateLimit(
@@ -62,6 +78,14 @@ export async function checkRateLimit(
   tokenHash: string,
   ip: string | null,
 ): Promise<boolean> {
+  if (env.RL_TOKEN && env.RL_IP) {
+    const [t, i] = await Promise.all([
+      edgeLimit(env.RL_TOKEN, tokenHash),
+      ip ? edgeLimit(env.RL_IP, ip) : Promise.resolve(true),
+    ]);
+    return t && i;
+  }
+  // Fallback without bindings (local tests): KV counters.
   const tKey = `rl:t:${tokenHash}`;
   const iKey = ip ? `rl:i:${ip}` : null;
 

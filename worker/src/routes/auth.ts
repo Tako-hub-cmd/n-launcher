@@ -4,21 +4,24 @@ import {
   exchangeCode,
   getGuildMember,
   getUser,
-  refreshToken as discordRefresh,
+  revokeToken,
 } from '../lib/discord.js';
 import { computeCodeChallenge, generateCodeVerifier } from '../lib/crypto.js';
-import { consumeOAuthState, storeOAuthState } from '../lib/kv.js';
+import { checkAuthStartLimit, checkRateLimit, consumeOAuthState, storeOAuthState } from '../lib/kv.js';
 import {
+  HWID_RE,
+  SESSION_DURATION_S,
   appendAudit,
   createSession,
   deleteSession,
+  discordAccessToken,
+  extendSession,
   getSession,
-  updateSessionTokens,
+  tokenHashOf,
   upsertUser,
 } from '../lib/session.js';
+import { readJsonBody } from '../lib/body.js';
 import type { Env } from '../types.js';
-
-const SESSION_TTL_S = 15 * 60;  // must match session.ts
 
 // Only loopback addresses are accepted as redirect URIs.
 function isLoopbackUri(uri: string): boolean {
@@ -51,6 +54,10 @@ export async function handleStart(request: Request, env: Env): Promise<Response>
   if (!isLoopbackUri(redirectUri)) {
     return apiError('E_AUTH_CODE', 'redirect_uri must be a loopback address');
   }
+  // Unauthenticated and writes to KV: limited per IP so nobody can burn the KV quota.
+  if (!await checkAuthStartLimit(env, clientIp(request))) {
+    return apiError('E_RATE_LIMIT', 'Too many login attempts — wait a minute');
+  }
 
   const state        = crypto.randomUUID();
   const codeVerifier = generateCodeVerifier();
@@ -71,19 +78,17 @@ export async function handleStart(request: Request, env: Env): Promise<Response>
 // Sends the stored code_verifier to Discord — wrong verifier → E_AUTH_CODE.
 // Unknown or expired state → E_AUTH_STATE.
 export async function handleCallback(request: Request, env: Env): Promise<Response> {
-  let body: { code?: unknown; state?: unknown; hwid?: unknown };
-  try {
-    body = await request.json() as typeof body;
-  } catch {
-    return apiError('E_AUTH_CODE', 'Request body must be JSON');
-  }
+  const body = await readJsonBody<{ code?: unknown; state?: unknown; hwid?: unknown }>(request);
+  if (!body) return apiError('E_AUTH_CODE', 'Request body must be JSON (max 4 KB)');
 
   const code  = typeof body.code  === 'string' ? body.code.trim()  : '';
   const state = typeof body.state === 'string' ? body.state.trim() : '';
-  const hwid  = typeof body.hwid  === 'string' ? body.hwid.trim()  : null;
+  const hwid  = typeof body.hwid  === 'string' ? body.hwid.trim().toLowerCase() : null;
 
-  if (!code)  return apiError('E_AUTH_CODE',  'code is required');
-  if (!state) return apiError('E_AUTH_STATE', 'state is required');
+  if (!code || code.length > 256)  return apiError('E_AUTH_CODE',  'code is required');
+  if (!state || state.length > 64) return apiError('E_AUTH_STATE', 'state is required');
+  // Sent by every launcher; when present it must look like one. Missing: bound on first validate.
+  if (hwid !== null && !HWID_RE.test(hwid)) return apiError('E_HWID_MISMATCH', 'hwid has the wrong format');
 
   // Retrieve and consume the PKCE entry. consumeOAuthState deletes it immediately
   // so it cannot be replayed even on error.
@@ -113,15 +118,14 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
       env,
       discordUser.id,
       tokens.access_token,
-      tokens.refresh_token,
       tokens.expires_in,
-      hwid  ?? null,
+      hwid,
       clientIp(request),
     );
 
     await appendAudit(env, discordUser.id, 'login', request, { member });
 
-    const expiresAt = Math.floor(Date.now() / 1000) + SESSION_TTL_S;
+    const expiresAt = Math.floor(Date.now() / 1000) + SESSION_DURATION_S;
     return Response.json({
       ok: true,
       sessionToken,
@@ -138,8 +142,9 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
 }
 
 // POST /auth/refresh
-// Authorization: Bearer <sessionToken>
-// Refreshes Discord tokens and extends the session window by SESSION_TTL_S.
+// Authorization: Bearer <sessionToken>, X-HWID: <device of the session>
+// Extends the session window by SESSION_DURATION_S, at most to 24 h after login. Only the device
+// the session belongs to can extend it, so a copied token cannot be kept alive elsewhere.
 export async function handleRefresh(request: Request, env: Env): Promise<Response> {
   const token = extractBearer(request);
   if (!token) return apiError('E_AUTH_CODE', 'Authorization: Bearer <token> required');
@@ -147,22 +152,17 @@ export async function handleRefresh(request: Request, env: Env): Promise<Respons
   const session = await getSession(env, token);
   if (!session) return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
 
-  try {
-    const tokens = await discordRefresh(
-      session.discord_refresh_token,
-      env.DISCORD_CLIENT_ID,
-      env.DISCORD_CLIENT_SECRET,
-    );
-
-    await updateSessionTokens(env, token, tokens.access_token, tokens.refresh_token, tokens.expires_in);
-    await appendAudit(env, session.discord_id, 'refresh', request);
-
-    const expiresAt = Math.floor(Date.now() / 1000) + SESSION_TTL_S;
-    return Response.json({ ok: true, expiresAt });
-  } catch (err) {
-    if (err instanceof ApiException) return apiError(err.code, err.message);
-    throw err;
+  if (!await checkRateLimit(env, await tokenHashOf(token), clientIp(request))) {
+    return apiError('E_RATE_LIMIT', 'Too many requests — slow down');
   }
+  const hwid = request.headers.get('x-hwid')?.trim().toLowerCase() ?? '';
+  if (session.hwid !== null && session.hwid !== hwid) {
+    return apiError('E_HWID_MISMATCH', 'Hardware ID does not match the session');
+  }
+
+  const expiresAt = await extendSession(env, session, Math.floor(Date.now() / 1000));
+  if (expiresAt === null) return apiError('E_TOKEN_EXPIRED', 'Session reached its maximum age — please log in again');
+  return Response.json({ ok: true, expiresAt });
 }
 
 // POST /auth/logout
@@ -173,8 +173,10 @@ export async function handleLogout(request: Request, env: Env): Promise<Response
 
   const session = await getSession(env, token);
   if (session) {
+    const access = await discordAccessToken(env, session);
     await deleteSession(env, token);
     await appendAudit(env, session.discord_id, 'logout', request);
+    if (access) await revokeToken(access, env.DISCORD_CLIENT_ID, env.DISCORD_CLIENT_SECRET);
   }
 
   return Response.json({ ok: true });

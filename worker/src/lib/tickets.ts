@@ -173,6 +173,8 @@ async function createThread(
     await env.DB.prepare('UPDATE tickets SET thread_id = ? WHERE id = ?').bind(threadId, ticketId).run();
   } catch (err) {
     console.error(`ticket: ${step} failed (${err instanceof DiscordStatus ? err.status : errorName(err)})`);
+    // Deleted, so a Discord outage does not use up the user's daily tickets. Repeats are bounded
+    // by the per-session rate limit, and non-members are refused before this point.
     await env.DB.prepare('DELETE FROM tickets WHERE id = ?').bind(ticketId).run();
     if (threadId) await bot(env, 'DELETE', `/channels/${threadId}`).catch(() => undefined);
     return INTERNAL;

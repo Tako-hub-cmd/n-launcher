@@ -370,6 +370,7 @@ h1 { font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
 }
 .check:last-child { border-bottom: 0; }
 .check[data-status="pending"] { opacity: 0.5; }
+.check[data-status="skipped"] { opacity: 0.6; }
 
 .check-icon {
   width: 32px;

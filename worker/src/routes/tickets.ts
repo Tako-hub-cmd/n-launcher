@@ -4,14 +4,13 @@ import { apiError } from '../errors.js';
 import { bot } from '../lib/discord-bot.js';
 import { errorText } from '../lib/errors-en.js';
 import { ephemeral, type Interaction } from '../lib/interactions.js';
-import { checkRateLimit } from '../lib/kv.js';
-import { getSession, getUser, tokenHashOf } from '../lib/session.js';
+import { getUser } from '../lib/session.js';
 import {
   CLOSE_BUTTON_ID, closeTicket, DAILY_MAX, openTicket, ticketsConfigured,
   type CloseResult, type OpenResult, type TicketKind,
 } from '../lib/tickets.js';
 import type { Env } from '../types.js';
-import { clientIp, extractBearer } from './session.js';
+import { authenticate, currentMember } from './session.js';
 import { handleVerifyStart, VERIFY_START_ID } from './verify.js';
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -21,14 +20,15 @@ const nowS = () => Math.floor(Date.now() / 1000);
 // Authorization: Bearer <sessionToken>. Always a licence ticket; the thread name uses users.username.
 // Response { ok: true, url }: the new thread, or the open licence ticket's thread.
 export async function handleTicketRequest(request: Request, env: Env): Promise<Response> {
-  const token = extractBearer(request);
-  if (!token) return apiError('E_AUTH_CODE', 'Authorization: Bearer <token> required');
+  const auth = await authenticate(request, env, 'ticket_hwid_mismatch');
+  if (!auth.ok) return auth.response;
+  const { session } = auth;
 
-  const session = await getSession(env, token);
-  if (!session) return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
-
-  const allowed = await checkRateLimit(env, await tokenHashOf(token), clientIp(request));
-  if (!allowed) return apiError('E_RATE_LIMIT', 'Too many requests — slow down');
+  // Non-members cannot be added to a ticket thread; refusing them here keeps the bot from
+  // creating and deleting threads in a loop (Discord bans bots that make many failed calls).
+  const member = await currentMember(env, session);
+  if (member === 'gone') return apiError('E_TOKEN_EXPIRED', 'Session expired — please log in again');
+  if (!member) return apiError('E_GUILD_MISSING', 'Join the Discord server first');
 
   const user = await getUser(env, session.discord_id);
   const result = await openTicket(env, {

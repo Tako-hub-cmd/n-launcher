@@ -15,7 +15,8 @@
     "test:smoke": "node scripts/smoke.mjs",
     "verify": "npm run typecheck && npm run build && npm run check:static && npm run test:smoke && npm test",
     "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder --win nsis",
+    "check:release": "node scripts/check-release.mjs",
+    "dist": "npm run check:release && npm run build && electron-builder --win nsis",
     "fuses": "node scripts/read-fuses.mjs"
   },
   "build": {

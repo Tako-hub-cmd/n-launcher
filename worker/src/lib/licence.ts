@@ -54,8 +54,14 @@ export function normalizeKey(raw: string): string | null {
 }
 
 // The hash a new key is stored under.
+/** createKeys refuses to run without KEY_PEPPER: plain SHA-256 of a 60-bit key is crackable. */
+export class MissingPepperError extends Error {
+  constructor() { super('KEY_PEPPER is not set'); this.name = 'MissingPepperError'; }
+}
+
 async function storedHash(env: Env, key: string): Promise<string> {
-  return env.KEY_PEPPER ? hmacSha256hex(env.KEY_PEPPER, key) : sha256hex(key);
+  if (!env.KEY_PEPPER) throw new MissingPepperError();
+  return hmacSha256hex(env.KEY_PEPPER, key);
 }
 
 // Every hash a stored key can have: peppered first, then the pre-pepper SHA-256.

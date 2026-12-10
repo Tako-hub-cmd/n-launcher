@@ -348,7 +348,10 @@ test('/license revoke locks the account; validate then answers revoked; already 
 test('KEY_PEPPER: new keys are stored as HMAC, older SHA-256 keys still redeem, revoke and show', async () => {
   const t = await setup();
   const { sha256hex } = await loadModule('src/lib/crypto.ts');
-  const legacy = await t.newKey('1w');                 // created before the pepper existed
+  // A key created before the pepper existed: stored as plain SHA-256.
+  const legacy = 'LGCY-2345-WXYZ';
+  await t.env.DB.prepare(`INSERT INTO licence_keys (key_hash, key_hint, tier, created_by, created_at)
+                          VALUES (?, 'WXYZ', '1w', 'admin', ?)`).bind(await sha256hex(legacy), t.nowS).run();
   t.env.KEY_PEPPER = 'p'.repeat(32);
   const peppered = await t.newKey('1d');
 
@@ -370,6 +373,16 @@ test('KEY_PEPPER: new keys are stored as HMAC, older SHA-256 keys still redeem, 
   // Another pepper finds neither: the secret is part of the key's identity.
   t.env.KEY_PEPPER = 'q'.repeat(32);
   assert.equal(await t.lic.keyInfo(t.env, peppered, t.nowS), null);
+});
+
+test('/key create without KEY_PEPPER refuses and says why; nothing is stored', async () => {
+  const t = await setup();
+  delete t.env.KEY_PEPPER;
+  const before = await t.count('licence_keys');
+  const j = await t.run('key', 'create', [opt('tier', STRING, '1d')]);
+  assertEphemeral(j);
+  assert.match(j.data.content, /KEY_PEPPER/);
+  assert.equal(await t.count('licence_keys'), before);
 });
 
 // ---- /key revoke, /license unrevoke -------------------------------------------------------

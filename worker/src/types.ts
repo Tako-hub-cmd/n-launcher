@@ -18,15 +18,24 @@ export interface Env {
   DISCORD_BOT_TOKEN:     string;
   TURNSTILE_SECRET:      string;
   // Secret for licence key hashes (HMAC-SHA-256). Set once, never rotate: keys created with one
-  // pepper cannot be found with another. Without it, new keys fall back to plain SHA-256.
+  // pepper cannot be found with another. Without it, /key create refuses to make keys.
   KEY_PEPPER?:           string;
+  // Workers Rate Limiting bindings (wrangler.toml [[unsafe.bindings]] type "ratelimit").
+  // Missing in local tests: kv.ts then counts in KV instead.
+  RL_TOKEN?: RateLimiter;   // 20 / 60 s per session
+  RL_IP?:    RateLimiter;   // 100 / 60 s per IP
+  RL_AUTH?:  RateLimiter;   // 10 / 60 s per IP for /auth/discord/start
+}
+
+export interface RateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
 export interface SessionRow {
   token_hash:               string;   // SHA-256(raw_token), hex — raw token never stored
   discord_id:               string;
-  discord_access_token:     string;
-  discord_refresh_token:    string;
+  discord_access_token:     string;   // sealed (crypto.seal), "v1.…"; plain only in rows older than sealing
+  discord_refresh_token:    string;   // no longer stored: always '' in new rows
   discord_token_expires_at: number;   // Unix s
   expires_at:               number;   // Unix s — session expiry (15 min sliding via /auth/refresh)
   hwid:                     string | null;

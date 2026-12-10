@@ -139,6 +139,8 @@ export function createEnv(overrides = {}) {
     DISCORD_CLIENT_ID: 'app-id',
     DISCORD_INVITE: 'u9a7gHQYnH',
     DISCORD_BOT_TOKEN: 'bot-test',
+    DISCORD_CLIENT_SECRET: 'client-secret-test',
+    KEY_PEPPER: 'test-pepper-0123456789abcdef0123456789',
     DISCORD_PUBLIC_KEY: PUBLIC_HEX,
     ...overrides,
   };

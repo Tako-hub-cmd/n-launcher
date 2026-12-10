@@ -114,7 +114,7 @@ check('Lizenzmaske formatiert XXXX-XXXX-XXXX', masked === 'ABCD-1234-EFGH', mask
 await shot('3-license');
 await page.click('#btn-redeem');
 await active('preflight');
-await page.waitForFunction(() => document.querySelectorAll('.check[data-status="pass"]').length >= 3);
+await page.waitForFunction(() => document.querySelectorAll('.check[data-status="pass"], .check[data-status="skipped"]').length >= 3);
 await shot('4-preflight');
 const checkCount = await page.locator('.check').count();
 check('Vorprüfung: sechs Prüfpunkte mit Symbol', checkCount === 6 && await page.locator('.check .check-icon svg').count() === 6);
@@ -133,8 +133,10 @@ check('Bereit: Restlaufzeit angezeigt', /Lizenz läuft noch 27 Tage/.test(expiry
 check('Download: Größe und Prüfsumme angezeigt', /von/.test(dlSize) && checksum.startsWith('sha256'), `${dlSize} | ${checksum}`);
 check('Zustände tragen eigenen Text', splashText.length > 0 && loginBusy !== 'Noch nicht angemeldet.', `"${splashText}" / "${loginBusy}"`);
 await page.click('#btn-launch');
-await page.waitForFunction(() => document.querySelector('#ready-text').textContent.startsWith('Gestartet'));
-check('Starten: Rückmeldung', true, await text('#ready-text'));
+// Start → waiting screen (game process) → "DayZ läuft" once the payload runs.
+await active('waiting');
+await page.waitForFunction(() => document.querySelector('#screen-waiting').textContent.includes('DayZ läuft'), null, { timeout: 10000 });
+check('Starten: Rückmeldung', true, 'Warte-Bildschirm, dann "DayZ läuft"');
 
 // ── Scenario: wrong license (inline error line) ──────────────────────────────
 await scenario('wrong-license');

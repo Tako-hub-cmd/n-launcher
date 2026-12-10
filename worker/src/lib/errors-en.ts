@@ -35,6 +35,8 @@ export const ERRORS_EN: Record<ErrorCode, { message: string; recommendation: str
   E_TARGET_TIMEOUT:  { message: "The game process didn't start.",                recommendation: 'Start DayZ_x64.exe and try again.' },
   E_SESSION_LOST:    { message: 'Connection to the payload was lost.',           recommendation: 'Restart the launcher.' },
   E_PAYLOAD_SIZE:    { message: "Payload size doesn't match.",                   recommendation: 'Check your internet connection and download again.' },
+  E_DISK_SPACE:      { message: 'Not enough free disk space.',                   recommendation: 'Free at least 500 MB on the system drive and try again.' },
+  E_PLATFORM:        { message: "This system isn't supported.",                 recommendation: 'The launcher runs on Windows 10 or 11 (64-bit) only.' },
 };
 
 // The short English message for a code, as shown in Discord replies.

@@ -54,7 +54,8 @@ export function daysLeft(expiresAt: number | null, nowSeconds = Math.floor(Date.
 }
 
 export type CheckId = 'platform' | 'dll' | 'ftdi' | 'leechcore' | 'fpga' | 'firmware';
-export type CheckStatus = 'pending' | 'running' | 'pass' | 'fail';
+/** 'skipped': the check does not exist in this build yet; shown as "nicht geprüft", never as passed. */
+export type CheckStatus = 'pending' | 'running' | 'pass' | 'fail' | 'skipped';
 
 export interface PreflightCheck {
   id: CheckId;

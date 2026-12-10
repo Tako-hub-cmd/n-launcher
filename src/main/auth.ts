@@ -83,6 +83,9 @@ export async function login(deps: AuthDeps, onStatus: (text: string) => void): P
   const ports = deps.ports ?? CALLBACK_PORTS;
   const sockets = new Set<Socket>();
   let onCallback: (url: URL) => void = () => {};
+  // Set once /auth/discord/start answered; until then no callback is accepted.
+  let expectedState: string | null = null;
+  let boundPort = 0;
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -90,9 +93,19 @@ export async function login(deps: AuthDeps, onStatus: (text: string) => void): P
       res.writeHead(404).end();
       return;
     }
+    // Discord redirects to exactly http://127.0.0.1:<port>/callback. Another Host means a web
+    // page reached us through DNS rebinding; it gets nothing and the login keeps waiting.
+    if (req.headers.host !== `127.0.0.1:${boundPort}`) {
+      res.writeHead(403).end();
+      return;
+    }
+    // A request with another state (a stale tab, or anything trying to slip in its own code)
+    // is answered but ignored: the login keeps waiting for the real redirect.
+    const matches = expectedState !== null && url.searchParams.get('state') === expectedState;
     const nonce = newNonce();
     res.writeHead(200, callbackHeaders(nonce));
-    res.end(renderCallbackPage(callbackOutcome(url.searchParams), nonce));
+    res.end(renderCallbackPage(matches ? callbackOutcome(url.searchParams) : 'invalid', nonce));
+    if (!matches) return;
     deps.focusApp?.();
     onCallback(url);
   });
@@ -103,6 +116,7 @@ export async function login(deps: AuthDeps, onStatus: (text: string) => void): P
     if (port === null) {
       return fail('E_AUTH_CODE', `Anmelde-Port belegt (${ports.join(', ')}). Schließe andere Launcher-Fenster.`);
     }
+    boundPort = port;
     const redirectUri = `http://127.0.0.1:${port}/callback`;
 
     onStatus('Anmeldung wird vorbereitet…');
@@ -110,6 +124,7 @@ export async function login(deps: AuthDeps, onStatus: (text: string) => void): P
     if (!start.ok) return start;
     const { authUrl, state } = start.value;
     if (!isExpectedAuthUrl(authUrl, redirectUri, state)) return fail('E_AUTH_CODE');
+    expectedState = state;
 
     const callback = new Promise<URL | null>(resolve => {
       const timer = setTimeout(() => resolve(null), deps.timeoutMs ?? LOGIN_TIMEOUT_MS);

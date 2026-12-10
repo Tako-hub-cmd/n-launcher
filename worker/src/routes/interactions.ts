@@ -8,7 +8,7 @@ import {
   type Interaction, type InteractionOption,
 } from '../lib/interactions.js';
 import {
-  accountInfo, createKeys, KEY_FILTERS, keyInfo, keysByHint, licenceInfo, listKeys, normalizeHint, normalizeKey,
+  accountInfo, createKeys, KEY_FILTERS, MissingPepperError, keyInfo, keysByHint, licenceInfo, listKeys, normalizeHint, normalizeKey,
   resetDevice, revokeKey, revokeLicence, TIERS, unrevokeLicence,
   type KeyFilter, type KeyListRow, type KeyState, type KeyView, type LicenceStatus, type Tier,
 } from '../lib/licence.js';
@@ -158,7 +158,16 @@ async function keyCreate({ env, admin, opts, now }: CommandCall): Promise<Respon
   if (note === null) return ephemeral(`The note can be at most ${TEXT_MAX} characters.`);
 
   // createKeys audits the admin id and the key hints; the plaintext keys exist only in this reply.
-  const keys = await createKeys(env, { tier, count, createdBy: admin, note, now });
+  let keys: string[];
+  try {
+    keys = await createKeys(env, { tier, count, createdBy: admin, note, now });
+  } catch (err) {
+    if (err instanceof MissingPepperError) {
+      return ephemeral('Keys cannot be created yet: the Worker secret `KEY_PEPPER` is not set. '
+        + 'Set it once with `wrangler secret put KEY_PEPPER` and never change it afterwards.');
+    }
+    throw err;
+  }
   return ephemeral([
     `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}, tier **${TIERS[tier].label}**:`,
     '```', ...keys, '```',

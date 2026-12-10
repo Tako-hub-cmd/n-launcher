@@ -201,10 +201,12 @@
     "E_PAYLOAD_VERSION":   { "message": "Payload-Version veraltet.",                   "recommendation": "Starte die Anwendung neu und aktualisiere den Launcher.",         "inline": false, "retryable": false },
     "E_TARGET_TIMEOUT":   { "message": "Ziel-Prozess nicht gestartet.",                  "recommendation": "Starte DayZ_x64.exe und versuche es erneut.",                                  "inline": false, "retryable": true  },
     "E_SESSION_LOST":     { "message": "Verbindung zum Payload unterbrochen.",            "recommendation": "Starte den Launcher neu.",                                                     "inline": false, "retryable": false },
-    "E_PAYLOAD_SIZE":     { "message": "Payload-Größe stimmt nicht überein.",             "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                              "inline": false, "retryable": true  }
+    "E_PAYLOAD_SIZE":     { "message": "Payload-Größe stimmt nicht überein.",             "recommendation": "Prüfe deine Internetverbindung und lade erneut.",                              "inline": false, "retryable": true  },
+    "E_DISK_SPACE":       { "message": "Zu wenig freier Speicherplatz.",                  "recommendation": "Gib mindestens 500 MB auf dem Systemlaufwerk frei und versuche es erneut.",    "inline": false, "retryable": true  },
+    "E_PLATFORM":         { "message": "Dieses System wird nicht unterstützt.",           "recommendation": "Der Launcher läuft nur unter Windows 10 oder 11 (64-Bit).",                   "inline": false, "retryable": false }
   },
 
-  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_INTERNAL", "E_FW_FLASH", "E_BUSY", "E_TARGET_TIMEOUT", "E_PAYLOAD_SIZE", "E_CHECKSUM"],
+  "retryable_errors": ["E_RATE_LIMIT", "E_DMA_NOT_FOUND", "E_FPGA_INIT", "E_TIMEOUT", "E_INTERNAL", "E_FW_FLASH", "E_BUSY", "E_TARGET_TIMEOUT", "E_PAYLOAD_SIZE", "E_CHECKSUM", "E_DISK_SPACE"],
   "inline_license_errors": ["E_LICENCE_INVALID", "E_LICENCE_EXPIRED", "E_HWID_MISMATCH", "E_HWID_QUOTA"],
 
   "types": {

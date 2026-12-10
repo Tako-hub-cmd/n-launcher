@@ -3,7 +3,9 @@ import type { DiscordMember, DiscordTokenResponse, DiscordUser } from '../types.
 
 const API = 'https://discord.com/api/v10';
 
-const REQUIRED_SCOPES = ['identify', 'guilds', 'guilds.members.read'];
+// Only what the launcher needs: who the user is, and their membership of our one server.
+// (No 'guilds': that would let a stolen token read the user's whole server list.)
+const REQUIRED_SCOPES = ['identify', 'guilds.members.read'];
 
 export function buildAuthUrl(
   clientId: string,
@@ -55,25 +57,17 @@ export async function exchangeCode(
   return data;
 }
 
-export async function refreshToken(
-  refresh_token: string,
-  clientId: string,
-  clientSecret: string,
-): Promise<DiscordTokenResponse> {
-  const res = await fetch(`${API}/oauth2/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      grant_type: 'refresh_token',
-      refresh_token,
-    }),
-  });
-  if (!res.ok) {
-    throw new ApiException('E_AUTH_CODE', `Discord refresh failed: ${res.status}`);
-  }
-  return res.json() as Promise<DiscordTokenResponse>;
+// Ends the user's grant at Discord (logout). Best effort: a failure here must not block logout.
+export async function revokeToken(token: string, clientId: string, clientSecret: string): Promise<void> {
+  try {
+    await fetch(`${API}/oauth2/token/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId, client_secret: clientSecret, token, token_type_hint: 'access_token',
+      }).toString(),
+    });
+  } catch { /* network: the token still expires on its own */ }
 }
 
 export async function getUser(accessToken: string): Promise<DiscordUser> {

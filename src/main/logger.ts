@@ -9,8 +9,10 @@ const LOG_BASE = path.join(LOG_DIR, 'launcher');
 
 // Fields whose values are always redacted — matched by lowercase key name.
 const SENSITIVE_FIELDS = new Set([
-  'access_token', 'refresh_token', 'authorization', 'x-api-key',
+  'access_token', 'refresh_token', 'authorization', 'x-api-key', 'x-hwid',
   'token', 'hwid', 'hash', 'key', 'verifier', 'challenge',
+  'sessiontoken', 'session_token', 'nexus_session', 'nonce', 'nexus_nonce', 'sessionid', 'session_id',
+  'secret', 'password', 'cookie', 'set-cookie',
 ]);
 
 function redactFields(obj: unknown, depth = 0): unknown {
@@ -25,7 +27,13 @@ function redactFields(obj: unknown, depth = 0): unknown {
 
 // Strip Bearer tokens from raw message strings (e.g. logged HTTP headers).
 function redactMessage(msg: string): string {
-  return msg.replace(/\bBearer\s+[A-Za-z0-9._\-]+/g, 'Bearer [TOKEN]');
+  return msg
+    .replace(/\bBearer\s+[A-Za-z0-9._\-]+/g, 'Bearer [TOKEN]')
+    // Query strings (OAuth code/state, signed download URLs) never reach the log file.
+    .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/g, '$1?[REDACTED]')
+    // Licence keys (XXXX-XXXX-XXXX) and 64-hex values (HWIDs, hashes).
+    .replace(/\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/gi, '[KEY]')
+    .replace(/\b[0-9a-f]{64}\b/gi, '[HEX]');
 }
 
 function rotate(): void {

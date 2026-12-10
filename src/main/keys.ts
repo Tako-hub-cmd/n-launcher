@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { app } from 'electron';
 
 // ── Payload signing key ───────────────────────────────────────────────────────
 //
@@ -20,23 +21,28 @@ const PLACEHOLDER_PEM =
   'MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n' +
   '-----END PUBLIC KEY-----\n';
 
-// NEXUS_SIGNING_PUBLIC_KEY: development override.
-// When set, this environment variable replaces the compiled-in placeholder at runtime.
-// In production, leave this unset so the key is pinned at build time and cannot be
-// changed without a code change. If you use a secrets manager to populate it at startup,
-// document that it allows key rotation without a rebuild — an intentional trade-off, but
-// one that weakens the build-time pin.
+// Marker of the RFC 8032 test key above: its private key is published, so anyone could sign a
+// manifest for it. A packaged build refuses it (every manifest then fails E_MANIFEST_SIGNATURE).
+const TEST_KEY_MARKER = '11qYAYKxCrfVS';
+
+// NEXUS_SIGNING_PUBLIC_KEY: development override, honoured ONLY in an unpackaged dev build.
+// In a packaged build an environment variable must never be able to swap the trust anchor:
+// that would let anyone who can set a variable on the PC have any file accepted as genuine.
 // Env vars on Windows cannot contain literal newlines; encode them as \n (backslash-n).
-const runtimeKeyPem = process.env['NEXUS_SIGNING_PUBLIC_KEY'];
-const PAYLOAD_SIGNING_KEY_PEM = runtimeKeyPem
-  ? runtimeKeyPem.replace(/\\n/g, '\n')
-  : PLACEHOLDER_PEM;
+function signingKeyPem(): string {
+  const runtimeKeyPem = app?.isPackaged ? undefined : process.env['NEXUS_SIGNING_PUBLIC_KEY'];
+  return runtimeKeyPem ? runtimeKeyPem.replace(/\\n/g, '\n') : PLACEHOLDER_PEM;
+}
 
 let _cached: crypto.KeyObject | undefined;
 
 export function getPayloadSigningKey(): crypto.KeyObject {
   if (!_cached) {
-    _cached = crypto.createPublicKey({ key: PAYLOAD_SIGNING_KEY_PEM, format: 'pem', type: 'spki' });
+    const pem = signingKeyPem();
+    if (app?.isPackaged && pem.includes(TEST_KEY_MARKER)) {
+      throw new Error('payload signing key is the public RFC 8032 test key; set the real key before release');
+    }
+    _cached = crypto.createPublicKey({ key: pem, format: 'pem', type: 'spki' });
   }
   return _cached;
 }

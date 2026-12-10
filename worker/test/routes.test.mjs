@@ -100,10 +100,13 @@ test('redeem retry with the same key and device -> 200 again, never counted as a
       "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'licence_redeem_failed'").first();
     assert.equal(n, 0);
 
-    // Another device is still refused, and that does count.
+    // The session is bound to the first device: another one is refused before the key is looked
+    // at (a copied session token is useless elsewhere), and audited.
     const other = await t.redeem(key, { hwid: 'b'.repeat(64) });
     assert.equal((await other.json()).error.code, 'E_HWID_MISMATCH');
-    assert.equal(await t.env.KV.get('rl:redeem:u1:0'), '1');
+    const { m } = await t.env.DB.prepare(
+      "SELECT COUNT(*) AS m FROM audit_log WHERE action = 'redeem_hwid_mismatch'").first();
+    assert.equal(m, 1);
   } finally { t.discord.restore(); }
 });
 

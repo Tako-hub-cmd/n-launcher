@@ -34,6 +34,8 @@ export const ERROR_TABLE: Readonly<Record<string, ErrorEntry>> = {
   E_TARGET_TIMEOUT:     { message: 'Ziel-Prozess nicht gestartet.',                recommendation: 'Starte DayZ_x64.exe und versuche es erneut.' },
   E_SESSION_LOST:       { message: 'Verbindung zum Payload unterbrochen.',          recommendation: 'Starte den Launcher neu.' },
   E_PAYLOAD_SIZE:       { message: 'Payload-Größe stimmt nicht überein.',           recommendation: 'Prüfe deine Internetverbindung und lade erneut.' },
+  E_DISK_SPACE:         { message: 'Zu wenig freier Speicherplatz.',                recommendation: 'Gib mindestens 500 MB auf dem Systemlaufwerk frei und versuche es erneut.' },
+  E_PLATFORM:           { message: 'Dieses System wird nicht unterstützt.',         recommendation: 'Der Launcher läuft nur unter Windows 10 oder 11 (64-Bit).' },
 };
 
 /** Returns the table entry for a code, or a generic fallback. */

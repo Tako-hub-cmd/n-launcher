@@ -33,6 +33,14 @@ function errorFor(code: string): ServiceError {
   return { code, message: lookupError(code).message };
 }
 
+/** Closing line of the preflight; says honestly when some checks were not run. */
+export function preflightSummary(checks: readonly PreflightCheck[]): string {
+  const skipped = checks.filter(c => c.status === 'skipped').length;
+  if (skipped === 0) return 'Alle Prüfungen bestanden.';
+  const passed = checks.filter(c => c.status === 'pass').length;
+  return `${passed} ${passed === 1 ? 'Prüfung' : 'Prüfungen'} bestanden, ${skipped} nicht geprüft.`;
+}
+
 function initialState(devEnabled: boolean, scenario: ScenarioName): AppState {
   return {
     screen: 'splash',
@@ -105,9 +113,13 @@ export class Flow {
   async start(): Promise<void> {
     const t = this.cancel();
     this.set({ ...initialState(this.state.dev.enabled, this.state.dev.scenario) });
-    await this.service.boot((p, text) => {
-      if (this.alive(t)) this.set({ splash: { progress: p, text } });
-    });
+    try {
+      await this.service.boot((p, text) => {
+        if (this.alive(t)) this.set({ splash: { progress: p, text } });
+      });
+    } catch {
+      // The start screen is informational only; a failure there must not leave the user on it.
+    }
     if (this.alive(t)) this.set({ screen: 'login', login: { text: 'Noch nicht angemeldet.' } });
   }
 
@@ -115,9 +127,14 @@ export class Flow {
     if (this.state.screen !== 'login' || this.state.busy) return;
     const t = this.cancel();
     this.set({ busy: true });
-    const r = await this.service.login(text => {
-      if (this.alive(t)) this.set({ login: { text } });
-    });
+    let r;
+    try {
+      r = await this.service.login(text => {
+        if (this.alive(t)) this.set({ login: { text } });
+      });
+    } catch {
+      r = { ok: false as const, error: errorFor('E_INTERNAL') };
+    }
     if (!this.alive(t)) return;
     if (!r.ok) {
       this.set({ busy: false, login: { text: `${r.error.code} · ${r.error.message}` } });
@@ -319,12 +336,17 @@ export class Flow {
     const t = this.cancel();
     const checks = pendingChecks();
     this.set({ busy: true, screen: 'preflight', preflight: { text: 'Dein System wird geprüft…', checks, failed: false } });
-    const r = await this.service.preflight((c: PreflightCheck) => {
-      if (!this.alive(t)) return;
-      const next = this.state.preflight.checks.map(x => (x.id === c.id ? c : x));
-      const text = c.status === 'running' ? `Prüfe ${c.label}…` : this.state.preflight.text;
-      this.set({ preflight: { ...this.state.preflight, checks: next, text } });
-    }, resumeFrom);
+    let r;
+    try {
+      r = await this.service.preflight((c: PreflightCheck) => {
+        if (!this.alive(t)) return;
+        const next = this.state.preflight.checks.map(x => (x.id === c.id ? c : x));
+        const text = c.status === 'running' ? `Prüfe ${c.label}…` : this.state.preflight.text;
+        this.set({ preflight: { ...this.state.preflight, checks: next, text } });
+      }, resumeFrom);
+    } catch {
+      r = { ok: false as const, error: errorFor('E_INTERNAL') };
+    }
     if (!this.alive(t)) return;
     if (!r.ok) {
       const failedCheck = this.state.preflight.checks.find(c => c.status === 'fail');
@@ -336,7 +358,7 @@ export class Flow {
       return;
     }
     this.lastFailedCheckId = undefined;
-    this.set({ busy: false, preflight: { ...this.state.preflight, text: 'Alle sechs Prüfungen bestanden.' } });
+    this.set({ busy: false, preflight: { ...this.state.preflight, text: preflightSummary(this.state.preflight.checks) } });
     setTimeout(() => {
       if (this.alive(t)) void this.runDownload();
     }, 450);
@@ -387,8 +409,14 @@ export class Flow {
     return outer;
   }
 
+  /** From the start button: only on the ready screen. Retries from the error screen use runLaunch. */
   async launch(): Promise<void> {
-    if ((this.state.screen !== 'ready' && this.state.screen !== 'error') || this.state.busy) return;
+    if (this.state.screen !== 'ready' || this.state.busy) return;
+    await this.runLaunch();
+  }
+
+  private async runLaunch(): Promise<void> {
+    if (this.state.busy) return;
     if (!this.hasRun) {
       await this.runDownload(true);
       if (!this.hasRun || this.state.screen !== 'ready') return;
@@ -396,16 +424,22 @@ export class Flow {
     const t = this.cancel();
     const abort = new AbortController();
     this.abort = abort;
+    const backToReady = () => {
+      this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
+    };
 
     // Phase 1: waitForTarget — up to 10 minutes; shown on 'waiting' screen.
     this.set({ busy: true, screen: 'waiting', waiting: { text: 'Starte DayZ und tritt einem Server bei.' } });
-    const waitResult = await this.service.waitForTarget(abort.signal);
+    let waitResult;
+    try {
+      waitResult = await this.service.waitForTarget(abort.signal);
+    } catch {
+      waitResult = { ok: false as const, error: errorFor('E_INTERNAL') };
+    }
     if (!this.alive(t)) return;
     if (!waitResult.ok) {
       this.hasRun = false; // service already nulled currentRun
-      this.showError(waitResult.error, () => void this.launch(), () => {
-        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
-      });
+      this.showError(waitResult.error, () => void this.runLaunch(), backToReady);
       return;
     }
 
@@ -420,16 +454,15 @@ export class Flow {
       );
     } catch {
       if (!this.alive(t)) return;
-      this.showError(E_TIMEOUT, () => void this.launch(), () => {
-        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
-      });
+      // The run is discarded by the service on any launch failure: the next try downloads again.
+      this.hasRun = false;
+      this.showError(E_TIMEOUT, () => void this.runLaunch(), backToReady);
       return;
     }
     if (!this.alive(t)) return;
     if (!r.ok) {
-      this.showError(r.error, () => void this.launch(), () => {
-        this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
-      });
+      this.hasRun = false;
+      this.showError(r.error, () => void this.runLaunch(), backToReady);
       return;
     }
 

@@ -224,6 +224,14 @@ async function siteverify(env: Env, response: string, ip: string | null): Promis
   if (ip) body.set('remoteip', ip);
   const res = await fetch(SITEVERIFY, { method: 'POST', body, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`siteverify status ${res.status}`);
-  const json = await res.json() as { success?: unknown };
-  return json.success === true;
+  const json = await res.json() as { success?: unknown; hostname?: unknown };
+  if (json.success !== true) return false;
+  // A token solved on another site that uses the same (public) site key does not count here.
+  const expected = expectedHostname(env);
+  return expected === null || json.hostname === expected;
+}
+
+/** Hostname of PUBLIC_BASE_URL, or null when unset (then only success is checked). */
+function expectedHostname(env: Env): string | null {
+  try { return env.PUBLIC_BASE_URL ? new URL(env.PUBLIC_BASE_URL).hostname : null; } catch { return null; }
 }

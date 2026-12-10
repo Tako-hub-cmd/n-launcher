@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, net, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, net, powerMonitor, session, shell } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Flow } from './flow';
@@ -28,6 +28,7 @@ function safeLogUrl(raw: string): string {
 
 // Transparent margin around the 1000×620 surface so the CSS shadow has room to render.
 const SHADOW = 12;
+const QUIT_CLEANUP_MS = 3000;
 const WIDTH = 1000;
 const HEIGHT = 620;
 
@@ -41,9 +42,20 @@ if (app.isPackaged && FORBIDDEN_SWITCHES.some(s => app.commandLine.hasSwitch(s))
   app.exit(1);
 }
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
+// A second copy exits at once: app.quit() alone would still let whenReady() below run a while.
+const isPrimary = app.requestSingleInstanceLock();
+if (!isPrimary) {
+  app.exit(0);
 }
+
+// Last line of defence: a bug in an async path must never crash the launcher silently or leave
+// a decrypted payload behind. Logged by name only (messages can carry request data).
+process.on('unhandledRejection', reason => {
+  log('error', 'unhandled rejection', { name: reason instanceof Error ? reason.name : typeof reason });
+});
+process.on('uncaughtException', err => {
+  log('error', 'uncaught exception', { name: err.name });
+});
 
 app.enableSandbox();
 
@@ -151,17 +163,19 @@ function bringToFront(win: BrowserWindow): void {
  * NEXUS_SERVICE=mock keeps a dev build fully offline (smoke test); a shipped build ignores it.
  * Returns { service, dispose } so before-quit can clean up any active PayloadManager.
  */
-function createService(win: BrowserWindow): { service: LauncherService; dispose: () => Promise<void> } {
+function createService(win: BrowserWindow): { service: LauncherService; dispose: () => Promise<void>; resume: () => void } {
   if (isDev && process.env['NEXUS_SERVICE'] === 'mock') {
-    return { service: mockService, dispose: async () => {} };
+    return { service: mockService, dispose: async () => {}, resume: () => {} };
   }
   const { apiHost, allowedPort } = networkConfig;
   // net.fetch runs through the default session, so lockDownSession's host gate applies to it too.
   const fetchFn = (url: string, init?: RequestInit) => net.fetch(url, init);
-  const api = createApi(`https://${apiHost}${allowedPort ? `:${allowedPort}` : ''}`, fetchFn);
+  const apiBase = `https://${apiHost}${allowedPort ? `:${allowedPort}` : ''}`;
+  const api = createApi(apiBase, fetchFn);
   return createWorkerService(mockService, {
     api,
     fetchFn,
+    apiBase,
     openExternal: url => shell.openExternal(url),
     focusApp: () => bringToFront(win),
     hwid: async () => {
@@ -172,6 +186,7 @@ function createService(win: BrowserWindow): { service: LauncherService; dispose:
 }
 
 app.whenReady().then(() => {
+  if (!isPrimary) return;
   Menu.setApplicationMenu(null);
   lockDownSession(networkConfig.apiHost, networkConfig.allowedPort);
 
@@ -180,7 +195,9 @@ app.whenReady().then(() => {
   sweepOrphanRunDirs();
 
   const win = createWindow();
-  const { service, dispose: disposeService } = createService(win);
+  const { service, dispose: disposeService, resume } = createService(win);
+  // After sleep: renew the session at once and give the payload a fresh heartbeat window.
+  powerMonitor.on('resume', resume);
   const flow = new Flow(service, isDev, getScenario(), isDev ? devSamples : null);
   const disposeIpc = registerIpc(win, flow, indexUrl, isDev ? setScenario : null);
 
@@ -198,7 +215,13 @@ app.whenReady().then(() => {
     isQuitting = true;
     event.preventDefault();
     disposeIpc();
-    void disposeService().finally(() => {
+    // Cleanup (kill the payload, delete its file) gets at most 3 s: a hanging network call
+    // must not keep the launcher from closing.
+    const capped = Promise.race([
+      disposeService().catch(() => undefined),
+      new Promise<void>(r => setTimeout(r, QUIT_CLEANUP_MS)),
+    ]);
+    void capped.finally(() => {
       if (!win.isDestroyed()) win.close();
       app.quit();
     });

@@ -43,6 +43,7 @@ const MARKS: Record<CheckStatus, string | null> = {
   running: null,
   pass: 'M5 12.5l4.5 4.5L19 7',
   fail: 'M6 6l12 12M18 6L6 18',
+  skipped: 'M7 12h10',
 };
 
 const STATUS_WORDS: Record<CheckStatus, string> = {
@@ -50,6 +51,7 @@ const STATUS_WORDS: Record<CheckStatus, string> = {
   running: 'wird geprüft',
   pass: 'bestanden',
   fail: 'fehlgeschlagen',
+  skipped: 'nicht geprüft',
 };
 
 // ── Formatting ───────────────────────────────────────────────────────────────

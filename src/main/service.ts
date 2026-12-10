@@ -3,7 +3,8 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { LauncherService, LicenceStatus, Result } from '../types';
-import { daysLeft } from '../types';
+import { CHECK_DEFS, daysLeft } from '../types';
+import { checkSystem, nexusDataDir } from './system-check';
 import type { ApiClient, FetchFn } from './api';
 import { Buffer } from 'node:buffer';
 import { toServiceError } from './api';
@@ -80,12 +81,38 @@ interface ActiveRun {
 export interface WorkerServiceDeps extends Omit<AuthDeps, 'api'> {
   api: ApiClient;
   fetchFn: FetchFn;
+  /** Origin of the Worker, for the clock check (Date header of GET /health). */
+  apiBase?: string;
+  /** Replaces the real system check — for tests. */
+  systemCheck?: () => Promise<Result<string>>;
 }
+
+const CLOCK_TIMEOUT_MS = 4000;
+
+/** Server time from the Date header of GET /health; null when unreachable. */
+async function serverTimeMs(fetchFn: FetchFn, apiBase: string | undefined): Promise<number | null> {
+  if (!apiBase) return null;
+  try {
+    const res = await fetchFn(`${apiBase}/health`, { signal: AbortSignal.timeout(CLOCK_TIMEOUT_MS) });
+    const t = Date.parse(res.headers.get('date') ?? '');
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Device checks (DMA hardware) are not part of this build: their rows say so instead of
+ * showing results that were never measured.
+ */
+const NOT_CHECKED = 'Nicht geprüft · in dieser Version nicht enthalten';
 
 /** Returned from createWorkerService; dispose() cleans up any active PayloadManager. */
 export interface WorkerService {
   service: LauncherService;
   dispose: () => Promise<void>;
+  /** Call on powerMonitor 'resume'. */
+  resume: () => void;
 }
 
 export function createWorkerService(
@@ -107,14 +134,25 @@ export function createWorkerService(
 
   // Keeps the session alive while the launcher is open. A failed refresh is not fatal here:
   // the next call that needs the session reports E_TOKEN_EXPIRED and the flow asks for a login.
+  // The Worker extends a session only for the device it belongs to, so X-HWID is sent along.
+  async function refreshNow(token: string): Promise<void> {
+    try {
+      const hwid = await deps.hwid();
+      const r = await deps.api.post<{ expiresAt: number }>('/auth/refresh', { token, ...(hwid ? { hwid } : {}) });
+      if (!r.ok && (r.error.code === 'E_TOKEN_EXPIRED' || r.error.code === 'E_HWID_MISMATCH')) stopRefresh();
+    } catch { /* network: try again next interval */ }
+  }
+
   function startRefresh(token: string): void {
     stopRefresh();
-    refreshTimer = setInterval(() => {
-      void deps.api.post<{ expiresAt: number }>('/auth/refresh', { token }).then(r => {
-        if (!r.ok && r.error.code === 'E_TOKEN_EXPIRED') stopRefresh();
-      }).catch(() => { /* network: try again next interval */ });
-    }, SESSION_REFRESH_MS);
+    refreshTimer = setInterval(() => { void refreshNow(token); }, SESSION_REFRESH_MS);
     refreshTimer.unref?.();
+  }
+
+  /** After sleep or hibernation: extend at once instead of waiting for the next interval. */
+  function resume(): void {
+    if (session && refreshTimer !== null) void refreshNow(session.token);
+    currentRun?.manager.resumeFromSleep();
   }
 
   async function disposeRun(): Promise<void> {
@@ -162,9 +200,33 @@ export function createWorkerService(
       return { ok: true, value: { expiresInDays: daysLeft(expiresAt), expiresAt } };
     },
 
+    async preflight(onCheck) {
+      onCheck({ id: 'platform', label: CHECK_DEFS[0]!.label, detail: 'Wird geprüft…', status: 'running' });
+      let r: Result<string>;
+      try {
+        r = await (deps.systemCheck ?? (() => checkSystem({
+          dataDir: nexusDataDir(),
+          serverTimeMs: () => serverTimeMs(deps.fetchFn, deps.apiBase),
+        })))();
+      } catch {
+        r = { ok: false, error: toServiceError('E_INTERNAL') };
+      }
+      if (!r.ok) {
+        onCheck({ id: 'platform', label: CHECK_DEFS[0]!.label, detail: r.error.message, status: 'fail' });
+        return r;
+      }
+      onCheck({ id: 'platform', label: CHECK_DEFS[0]!.label, detail: r.value, status: 'pass' });
+      for (const { id, label } of CHECK_DEFS.slice(1)) {
+        onCheck({ id, label, detail: NOT_CHECKED, status: 'skipped' });
+      }
+      return { ok: true, value: undefined };
+    },
+
     async requestLicence(): Promise<Result<{ url: string }>> {
       if (!session) return expired;
-      const r = await deps.api.post<TicketResponse>('/tickets', { token: session.token });
+      const hwid = await deps.hwid();
+      if (!hwid) return { ok: false, error: toServiceError('E_HWID_MISMATCH') };
+      const r = await deps.api.post<TicketResponse>('/tickets', { token: session.token, hwid });
       if (!r.ok) return r;
       return { ok: true, value: { url: r.value.url } };
     },
@@ -267,5 +329,5 @@ export function createWorkerService(
     },
   };
 
-  return { service, dispose };
+  return { service, dispose, resume };
 }

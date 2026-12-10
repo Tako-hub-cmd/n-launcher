@@ -1,11 +1,18 @@
 import { app } from 'electron';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type { Result } from '../types';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const SALT = 'nexus-hwid-v1';
+
+// Absolute path: a powershell.exe planted in the working folder or earlier in PATH is never run.
+function powershellPath(): string {
+  const root = process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows';
+  return path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
 
 export interface HwidResult {
   hash: string;
@@ -16,9 +23,14 @@ function makeDisplay(hash: string): string {
   return `${hash.slice(0, 4).toUpperCase()}…${hash.slice(-4).toUpperCase()}`;
 }
 
+// query and field are constants of this file; execFile passes the script as one argument, no shell.
 async function wmi(query: string, field: string): Promise<string> {
-  const cmd = `powershell -NoProfile -NonInteractive -Command "(Get-WmiObject -Query '${query}').${field} -replace '\\s','' | Out-String"`;
-  const { stdout } = await execAsync(cmd, { timeout: 5000, windowsHide: true });
+  const script = `(Get-WmiObject -Query '${query}').${field} -replace '\\s','' | Out-String`;
+  const { stdout } = await execFileAsync(
+    powershellPath(),
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { timeout: 5000, windowsHide: true },
+  );
   return stdout.trim();
 }
 

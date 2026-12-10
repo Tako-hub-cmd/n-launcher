@@ -30,6 +30,8 @@ function fakeDiscord(override = () => undefined) {
       if (method === 'DELETE') { gone.add(m[1]); return { status: 200, json: { id: m[1] } }; }
     }
     if (method === 'PATCH' && path.startsWith('/webhooks/')) return { status: 200, json: { id: 'orig' } };
+    // Membership read with the user's own token (POST /tickets).
+    if (method === 'GET' && /^\/users\/@me\/guilds\/\d+\/member$/.test(path)) return { status: 200, json: { roles: [], user: { id: BUYER } } };
     return { status: 500, json: { message: `unexpected ${method} ${path}` } };
   });
   return { ...stub, gone, threadCalls: () => stub.calls.filter(c => c.method === 'POST' && c.path.endsWith('/threads')) };
@@ -477,10 +479,31 @@ async function launcher(t) {
                           discord_token_expires_at, expires_at, hwid, created_at)
     VALUES (?, ?, 'acc', 'ref', ?, ?, NULL, ?)
   `).bind(createHash('sha256').update(TOKEN).digest('hex'), BUYER, t.nowS + 3600, t.nowS + 900, t.nowS - 100).run();
-  return (token) => worker.fetch(new Request('https://w.test/tickets', {
-    method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {},
-  }), t.env, createCtx());
+  return (token, hwid = 'c'.repeat(64)) => {
+    const headers = {};
+    if (token) headers.authorization = `Bearer ${token}`;
+    if (hwid) headers['x-hwid'] = hwid;
+    return worker.fetch(new Request('https://w.test/tickets', { method: 'POST', headers }), t.env, createCtx());
+  };
 }
+
+test('POST /tickets: non-member -> E_GUILD_MISSING without a thread; other device -> E_HWID_MISMATCH', async () => {
+  const t = await setup();
+  const d = fakeDiscord((method, path) => /\/users\/@me\/guilds\//.test(path)
+    ? { status: 404, json: { message: 'Unknown Guild', code: 10004 } } : undefined);
+  try {
+    const post = await launcher(t);
+    const r = await post(TOKEN);
+    assert.equal(r.status, 403);
+    assert.equal((await r.json()).error.code, 'E_GUILD_MISSING');
+    assert.equal(d.threadCalls().length, 0);
+    // The session is now bound to the first device; a second one is refused.
+    const other = await post(TOKEN, 'd'.repeat(64));
+    assert.equal((await other.json()).error.code, 'E_HWID_MISMATCH');
+    const noHwid = await post(TOKEN, null);
+    assert.equal((await noHwid.json()).error.code, 'E_HWID_MISMATCH');
+  } finally { d.restore(); }
+});
 
 test('POST /tickets without session -> E_TOKEN_EXPIRED; with session -> { ok, url }', async () => {
   const t = await setup();
@@ -495,7 +518,7 @@ test('POST /tickets without session -> E_TOKEN_EXPIRED; with session -> { ok, ur
     const r2 = await post(TOKEN);
     assert.equal(r2.status, 200);
     assert.deepEqual(await r2.json(), { ok: true, url: url('thr-1') });
-    assert.equal(d.calls[0].body.name, 'license-launcher-user');
+    assert.equal(d.threadCalls()[0].body.name, 'license-launcher-user');
     const [row] = await t.rows();
     assert.equal(row.kind, 'lizenz');
     assert.equal(row.source, 'launcher');

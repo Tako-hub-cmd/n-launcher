@@ -364,3 +364,61 @@ test('heartbeat: leaving the Discord server ends the payload; a Worker hiccup do
   assert.equal((await ended).ok, true);
   await w.close();
 });
+
+// ── Hardening ───────────────────────────────────────────────────────────────────
+
+test('download: more bytes than the signed size are refused while streaming', async () => {
+  const signed = Buffer.from('short');
+  const sha256 = crypto.createHash('sha256').update(signed).digest('hex');
+  const manifest = signManifest(makeManifestFields({ size: signed.length, sha256 }));
+  const w = await fakeServer({
+    '/payload/manifest': (_u, send) => send(200, { ok: true, ...manifest }),
+    '/payload/download-url': (_u, send) => send(200, { ok: true, url: 'http://fake/file', expiresAt: 0 }),
+  });
+  // A stream without Content-Length that keeps sending.
+  const big = () => new Response(new ReadableStream({
+    pull(c) { c.enqueue(new Uint8Array(1024)); },
+  }));
+  const manager = new mod.PayloadManager(makeDeps(w.base, async () => big()));
+  await manager.fetchManifest();
+  const r = await manager.download(new AbortController().signal);
+  await w.close();
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'E_PAYLOAD_SIZE');
+});
+
+test('payload environment: only Windows basics and NEXUS_ values, no launcher secrets', () => {
+  const env = mod.payloadEnv(
+    { SystemRoot: 'C:\\Windows', Path: 'C:\\Windows\\System32', TEMP: 'C:\\T', NODE_OPTIONS: '--inspect',
+      ELECTRON_RUN_AS_NODE: '1', NEXUS_SIGNING_PUBLIC_KEY: 'x', GITHUB_TOKEN: 'secret', USERPROFILE: 'C:\\U' },
+    { NEXUS_SESSION: 'T1', NEXUS_NONCE: 'N1' },
+  );
+  assert.deepEqual(Object.keys(env).sort(), ['NEXUS_NONCE', 'NEXUS_SESSION', 'PATH', 'SystemRoot', 'TEMP', 'USERPROFILE']);
+  assert.equal(env.PATH, 'C:\\Windows\\System32');
+});
+
+test('heartbeat server: foreign Host or a browser Origin is refused, big bodies are cut off', async () => {
+  const w = await fakeServer({ '/session/validate': (_u, send) => send(200, { ok: true, licenceStatus: 'active' }) });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch));
+  const ended = manager.heartbeat(60_000);
+  await manager.heartbeatReady;
+  const port = manager.getHeartbeatPort();
+  const raw = (headers, body = '{"nonce":"N1"}') => new Promise(resolve => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/hello', method: 'POST', headers }, res => {
+      res.resume(); res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', () => resolve('reset'));
+    req.end(body);
+  });
+  assert.equal(await raw({ host: `evil.example:${port}` }), 403);
+  assert.equal(await raw({ host: `127.0.0.1:${port}`, origin: 'https://evil.example' }), 403);
+  const big = await raw({ host: `127.0.0.1:${port}` }, JSON.stringify({ nonce: 'N1', pad: 'x'.repeat(10_000) }));
+  assert.ok(big === 413 || big === 'reset', `big body: ${big}`);
+  // The real payload still gets its token.
+  assert.equal(await raw({ host: `127.0.0.1:${port}` }), 200);
+  // Wrong nonce of the same length: refused (constant-time compare).
+  assert.equal(await raw({ host: `127.0.0.1:${port}` }, '{"nonce":"N2"}'), 403);
+  await manager.cleanup();
+  await ended;
+  await w.close();
+});

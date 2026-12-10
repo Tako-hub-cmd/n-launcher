@@ -30,7 +30,7 @@ before(async () => {
   const out = join(dir, 'bundle.mjs');
   await build({
     stdin: { contents: "export * from './src/main/auth'; export * from './src/main/api'; export * from './src/main/service';", resolveDir: process.cwd(), loader: 'ts' },
-    bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'error',
+    bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'error', plugins: [stubElectron],
   });
   mod = await import(pathToFileURL(out).href);
   const uiOut = join(dir, 'ui.mjs');
@@ -133,11 +133,54 @@ test('all ports busy: clear error, no request to the Worker', async () => {
   assert.equal(w.calls.length, 0);
 });
 
-test('state mismatch from the browser → E_AUTH_STATE, code never reaches the Worker', async () => {
+test('state mismatch from the browser is ignored: its code never reaches the Worker, the real redirect still logs in', async () => {
   const w = await fakeWorker();
-  const r = await mod.login(deps(w, browser(() => 'code=C1&state=EVIL')), () => {});
+  const evil = [];
+  const b = {
+    openExternal: async url => {
+      const u = new URL(url);
+      const cb = u.searchParams.get('redirect_uri');
+      setTimeout(async () => {
+        const r1 = await fetch(`${cb}?code=EVILCODE&state=EVIL`);
+        evil.push(r1.status, await r1.text());
+        await fetch(`${cb}?code=C1&state=${u.searchParams.get('state')}`);
+      }, 10);
+    },
+  };
+  const r = await mod.login(deps(w, b), () => {});
   await w.close();
-  assert.equal(r.error.code, 'E_AUTH_STATE');
+  assert.equal(r.ok, true);
+  const sent = w.calls.filter(c => c.path === '/auth/discord/callback').map(c => c.body.code);
+  assert.deepEqual(sent, ['C1']);
+  assert.equal(evil[0], 200, 'the stray tab still gets a page');
+});
+
+test('wrong state only: the login waits and then times out, nothing is sent to the Worker', async () => {
+  const w = await fakeWorker();
+  const r = await mod.login(deps(w, browser(() => 'code=C1&state=EVIL'), { timeoutMs: 300 }), () => {});
+  await w.close();
+  assert.equal(r.error.code, 'E_AUTH_TIMEOUT');
+  assert.ok(!w.calls.some(c => c.path === '/auth/discord/callback'));
+});
+
+test('callback with a foreign Host header (DNS rebinding) is refused and ignored', async () => {
+  const w = await fakeWorker();
+  let status;
+  const b = {
+    openExternal: async url => {
+      const u = new URL(url);
+      const cb = new URL(u.searchParams.get('redirect_uri'));
+      setTimeout(() => {
+        const req = http.request({ host: '127.0.0.1', port: cb.port, path: `/callback?code=C9&state=${u.searchParams.get('state')}`,
+          headers: { host: `evil.example:${cb.port}` } }, res => { status = res.statusCode; res.resume(); });
+        req.end();
+      }, 10);
+    },
+  };
+  const r = await mod.login(deps(w, b, { timeoutMs: 300 }), () => {});
+  await w.close();
+  assert.equal(status, 403);
+  assert.equal(r.error.code, 'E_AUTH_TIMEOUT');
   assert.ok(!w.calls.some(c => c.path === '/auth/discord/callback'));
 });
 
@@ -366,7 +409,54 @@ test('requestLicence returns thread url', async () => {
   const c = w.calls.find(x => x.path === '/tickets');
   assert.equal(c.method, 'POST');
   assert.equal(c.headers.authorization, 'Bearer T1');
+  assert.equal(c.headers['x-hwid'], 'H'.repeat(64), 'the Worker binds sessions to the device');
   await w.close();
+});
+
+test('preflight: real system check on the first row; device rows say "not checked", never "passed"', async () => {
+  const w = await fakeWorker();
+  const seen = [];
+  const svc = mod.createWorkerService({}, deps(w, browser(), {
+    systemCheck: async () => ({ ok: true, value: 'Windows 10 x64, Build 19045 · 50,0 GB frei' }),
+  })).service;
+  const r = await svc.preflight(c => seen.push(c));
+  assert.equal(r.ok, true);
+  const last = new Map(seen.map(c => [c.id, c]));
+  assert.equal(last.get('platform').status, 'pass');
+  assert.match(last.get('platform').detail, /Build 19045/);
+  for (const id of ['dll', 'ftdi', 'leechcore', 'fpga', 'firmware']) {
+    assert.equal(last.get(id).status, 'skipped', id);
+    assert.match(last.get(id).detail, /Nicht geprüft/, id);
+  }
+
+  const failing = mod.createWorkerService({}, deps(w, browser(), {
+    systemCheck: async () => ({ ok: false, error: { code: 'E_DISK_SPACE', message: 'Nur 100 MB frei.' } }),
+  })).service;
+  const seen2 = [];
+  const r2 = await failing.preflight(c => seen2.push(c));
+  assert.equal(r2.error.code, 'E_DISK_SPACE');
+  assert.deepEqual(seen2.at(-1), { id: 'platform', label: 'Plattform', detail: 'Nur 100 MB frei.', status: 'fail' });
+  await w.close();
+});
+
+test('refresh sends the device id; a foreign-device answer stops the refresh', async () => {
+  const w = await fakeWorker();
+  const real = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
+  let tickFn = null;
+  globalThis.setInterval = fn => { tickFn = fn; return { unref() {} }; };
+  globalThis.clearInterval = () => { tickFn = null; };
+  try {
+    const ws = mod.createWorkerService({}, deps(w, browser()));
+    await ws.service.login(() => {});
+    tickFn();
+    await new Promise(r => setTimeout(r, 30));
+    const c = w.calls.find(x => x.path === '/auth/refresh');
+    assert.equal(c.headers['x-hwid'], 'H'.repeat(64));
+    await ws.dispose();
+  } finally {
+    Object.assign(globalThis, real);
+    await w.close();
+  }
 });
 
 // ── Flow: licence status after the guild check, and the ticket request ───────
