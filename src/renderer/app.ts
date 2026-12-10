@@ -246,6 +246,10 @@ function render(s: AppState): void {
     : 'Ausstehend';
   sum.title = d.checksumValue;
 
+  // Waiting
+  $('waiting-text').textContent = s.waiting.text;
+  $<HTMLButtonElement>('btn-cancel-wait').hidden = !s.busy;
+
   // Ready
   $('ready-text').textContent = s.ready.text;
   $('ready-expiry').textContent = expiryText(s.ready.expiresInDays);
@@ -285,6 +289,7 @@ const SCREEN_LABELS: Record<ScreenName, string> = {
   license: 'Lizenz',
   preflight: 'Vorprüfung',
   download: 'Download',
+  waiting: 'Warten',
   ready: 'Bereit',
   error: 'Fehler',
 };
@@ -329,6 +334,7 @@ function wire(): void {
   $('btn-request-licence').addEventListener('click', () => void bridge.requestLicence());
   $('btn-preflight-retry').addEventListener('click', () => void bridge.retryPreflight());
   $('btn-launch').addEventListener('click', () => void bridge.launch());
+  $('btn-cancel-wait').addEventListener('click', () => void bridge.cancelWait());
   $('btn-error-retry').addEventListener('click', () => void bridge.retryFromError());
   $('btn-error-back').addEventListener('click', () => void bridge.backFromError());
 

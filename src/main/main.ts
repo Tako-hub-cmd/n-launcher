@@ -176,13 +176,18 @@ app.whenReady().then(() => {
     win.focus();
   });
 
-  // Graceful shutdown: cancel any in-flight operation before the process exits.
-  // The named-mutex single-instance lock is released automatically by Electron on exit.
-  app.on('before-quit', () => {
+  // Graceful shutdown: await session revoke before the process exits.
+  // isQuitting prevents the quit loop: app.quit() re-fires before-quit, so the guard exits early.
+  let isQuitting = false;
+  app.on('before-quit', (event) => {
+    if (isQuitting) return;
+    isQuitting = true;
+    event.preventDefault();
     disposeIpc();
-    void disposeService();
-    // Allow renderer to drain before the window closes.
-    if (!win.isDestroyed()) win.close();
+    void disposeService().finally(() => {
+      if (!win.isDestroyed()) win.close();
+      app.quit();
+    });
   });
 });
 

@@ -187,7 +187,10 @@ export class PayloadManager {
 
   private getStoredMinVersion(): string {
     if (this.deps.getStoredMinVersion) return this.deps.getStoredMinVersion();
-    try { return fs.readFileSync(this.minVersionPath(), 'utf8').trim(); } catch { return '0.0.0'; }
+    try {
+      const v = fs.readFileSync(this.minVersionPath(), 'utf8').trim();
+      return /^\d+\.\d+\.\d+$/.test(v) ? v : '0.0.0';
+    } catch { return '0.0.0'; }
   }
 
   private setStoredMinVersion(v: string): void {

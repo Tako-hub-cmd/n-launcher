@@ -11,9 +11,9 @@
     "build": "npm run generate && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "check:static": "node scripts/check-static.mjs",
-    "test": "vitest run",
+    "test": "vitest run && node --test worker/test/ test/ discord/",
     "test:smoke": "node scripts/smoke.mjs",
-    "verify": "npm run typecheck && npm run build && npm run check:static && npm run test:smoke",
+    "verify": "npm run typecheck && npm run build && npm run check:static && npm run test:smoke && npm test",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder --win nsis",
     "fuses": "node scripts/read-fuses.mjs"

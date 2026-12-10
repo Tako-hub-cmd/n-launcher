@@ -371,8 +371,13 @@ export class Flow {
     const waitResult = await this.service.waitForTarget(abort.signal);
     if (!this.alive(t)) return;
     if (!waitResult.ok) {
-      // E_TARGET_TIMEOUT → show on error screen with retry (which re-launches) and back (to ready).
-      this.showError(waitResult.error, () => void this.launch(), () => {
+      // After waitForTarget fails the service has already nulled currentRun.
+      // Retry must re-download so a fresh currentRun is in place before launch() runs.
+      this.showError(waitResult.error, () => {
+        void this.runDownload().then(() => {
+          if (this.state.screen === 'ready') void this.launch();
+        });
+      }, () => {
         this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
       });
       return;
