@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <!-- connect-src must match loader/api/network.json → apiHost -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://api.nexus-ware.com; object-src 'none'; frame-src 'none'; worker-src 'none'; media-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src https://api.nexus-ware.com; object-src 'none'; frame-src 'none'; worker-src 'none'; media-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>N Launcher</title>
   <link rel="stylesheet" href="styles.css" />
   <script src="bundle.js" defer></script>
@@ -17,6 +17,12 @@
     <header class="titlebar">
       <span class="logo logo-small" aria-hidden="true">N</span>
       <span class="titlebar-name">N Launcher</span>
+      <!-- Signed-in Discord account and licence runtime; filled by app.ts -->
+      <div class="account" id="account" hidden>
+        <span class="licence-pill" id="licence-pill" hidden></span>
+        <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
+        <span class="account-name" id="account-name"></span>
+      </div>
       <div class="titlebar-controls">
         <button class="ctrl" id="btn-minimize" aria-label="Minimieren">
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
@@ -26,6 +32,17 @@
         </button>
       </div>
     </header>
+
+    <!-- Progress through the five steps; app.ts sets data-state on each item -->
+    <nav class="rail" id="rail" aria-label="Fortschritt">
+      <ol class="steps" id="steps">
+        <li class="step" data-step="0"><span class="step-dot"></span><span class="step-label">Anmelden</span></li>
+        <li class="step" data-step="1"><span class="step-dot"></span><span class="step-label">Discord</span></li>
+        <li class="step" data-step="2"><span class="step-dot"></span><span class="step-label">Lizenz</span></li>
+        <li class="step" data-step="3"><span class="step-dot"></span><span class="step-label">Prüfung</span></li>
+        <li class="step" data-step="4"><span class="step-dot"></span><span class="step-label">Start</span></li>
+      </ol>
+    </nav>
 
     <main class="screens">
 
@@ -45,7 +62,6 @@
       <!-- Login -->
       <section class="screen" id="screen-login" aria-label="Anmeldung">
         <div class="top">
-          <p class="eyebrow">Schritt 1 von 4</p>
           <p class="status" id="login-text" role="status"></p>
         </div>
         <div class="mid">
@@ -64,7 +80,6 @@
       <!-- Guild -->
       <section class="screen" id="screen-guild" aria-label="Server-Mitgliedschaft">
         <div class="top">
-          <p class="eyebrow">Schritt 2 von 4</p>
           <p class="status" id="guild-text" role="status"></p>
         </div>
         <div class="mid">
@@ -83,7 +98,6 @@
       <!-- License -->
       <section class="screen" id="screen-license" aria-label="Lizenz">
         <div class="top">
-          <p class="eyebrow">Schritt 3 von 4</p>
           <p class="status" id="license-text" role="status"></p>
         </div>
         <div class="mid">
@@ -104,7 +118,6 @@
       <!-- Preflight -->
       <section class="screen" id="screen-preflight" aria-label="Vorprüfung">
         <div class="top">
-          <p class="eyebrow">Schritt 4 von 4</p>
           <p class="status" id="preflight-text" role="status"></p>
         </div>
         <div class="mid">

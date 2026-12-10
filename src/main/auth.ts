@@ -13,6 +13,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import type { Result } from '../types';
 import type { ApiClient } from './api';
 import { toServiceError } from './api';
+import { callbackHeaders, callbackOutcome, newNonce, renderCallbackPage } from './callback-page';
 
 export const CALLBACK_PORTS: readonly number[] = [38741, 38742, 38743];
 export const LOGIN_TIMEOUT_MS = 120_000;
@@ -20,6 +21,9 @@ export const LOGIN_TIMEOUT_MS = 120_000;
 export interface LoginSession {
   token: string;
   user: string;
+  /** Discord user id and avatar hash, for the profile picture. avatar null = Discord default. */
+  userId: string;
+  avatar: string | null;
   member: boolean;
   inviteUrl: string;
 }
@@ -28,6 +32,8 @@ export interface AuthDeps {
   api: ApiClient;
   openExternal(url: string): Promise<void>;
   hwid(): Promise<string | null>;
+  /** Called the moment the browser comes back, so the user lands in the launcher, not the tab. */
+  focusApp?(): void;
   ports?: readonly number[];
   timeoutMs?: number;
 }
@@ -35,18 +41,13 @@ export interface AuthDeps {
 interface StartResponse { authUrl: string; state: string }
 interface CallbackResponse {
   sessionToken: string;
-  user: { id: string; username: string };
+  user: { id: string; username: string; avatar?: string | null };
   member: boolean;
   inviteUrl: string;
 }
 
 const fail = (code: string, message?: string): Result<never> =>
   ({ ok: false, error: message ? { code, message } : toServiceError(code) });
-
-const PAGE = (text: string): string =>
-  `<!doctype html><meta charset="utf-8"><title>N Launcher</title>` +
-  `<body style="font:16px system-ui;background:#0b0d12;color:#e6e8ee;display:grid;place-items:center;height:100vh;margin:0">` +
-  `<p>${text}</p>`;
 
 /** The browser may only be sent to Discord's own authorize page, carrying our redirect and state. */
 export function isExpectedAuthUrl(raw: string, redirectUri: string, state: string): boolean {
@@ -89,8 +90,10 @@ export async function login(deps: AuthDeps, onStatus: (text: string) => void): P
       res.writeHead(404).end();
       return;
     }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(PAGE('Anmeldung empfangen. Du kannst dieses Fenster schließen und zum Launcher zurückkehren.'));
+    const nonce = newNonce();
+    res.writeHead(200, callbackHeaders(nonce));
+    res.end(renderCallbackPage(callbackOutcome(url.searchParams), nonce));
+    deps.focusApp?.();
     onCallback(url);
   });
   server.on('connection', s => { sockets.add(s); s.once('close', () => sockets.delete(s)); });
@@ -130,7 +133,10 @@ export async function login(deps: AuthDeps, onStatus: (text: string) => void): P
     });
     if (!r.ok) return r;
     const { sessionToken, user, member, inviteUrl } = r.value;
-    return { ok: true, value: { token: sessionToken, user: user.username, member, inviteUrl } };
+    return {
+      ok: true,
+      value: { token: sessionToken, user: user.username, userId: user.id, avatar: user.avatar ?? null, member, inviteUrl },
+    };
   } finally {
     server.close();
     for (const s of sockets) s.destroy();

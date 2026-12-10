@@ -30,6 +30,11 @@ export const ERRORS_EN: Record<ErrorCode, { message: string; recommendation: str
   E_BUSY:            { message: 'A check is already running.',                   recommendation: 'Please wait, then try again.' },
   E_FORBIDDEN:       { message: "You don't have permission to do that.",         recommendation: 'Please contact an admin.' },
   E_NOT_IMPLEMENTED: { message: 'This feature is not available yet.',            recommendation: "It isn't part of the current version." },
+  E_MANIFEST_SIGNATURE: { message: 'Manifest signature is invalid.',             recommendation: 'Restart the app or reinstall it.' },
+  E_PAYLOAD_VERSION: { message: 'Payload version is outdated.',                  recommendation: 'Restart the app and update the launcher.' },
+  E_TARGET_TIMEOUT:  { message: "The game process didn't start.",                recommendation: 'Start DayZ_x64.exe and try again.' },
+  E_SESSION_LOST:    { message: 'Connection to the payload was lost.',           recommendation: 'Restart the launcher.' },
+  E_PAYLOAD_SIZE:    { message: "Payload size doesn't match.",                   recommendation: 'Check your internet connection and download again.' },
 };
 
 // The short English message for a code, as shown in Discord replies.

@@ -37,6 +37,7 @@ function initialState(devEnabled: boolean, scenario: ScenarioName): AppState {
   return {
     screen: 'splash',
     busy: false,
+    account: null,
     splash: { progress: 0, text: 'Wird gestartet…' },
     login: { text: '' },
     guild: { text: '', inviteUrl: '', pollsLeft: 0 },
@@ -122,7 +123,11 @@ export class Flow {
       this.set({ busy: false, login: { text: `${r.error.code} · ${r.error.message}` } });
       return;
     }
-    this.set({ busy: false, login: { text: `Angemeldet als ${r.value.user}` } });
+    this.set({
+      busy: false,
+      login: { text: `Angemeldet als ${r.value.user}` },
+      account: { name: r.value.user, avatar: r.value.avatar ?? null },
+    });
     void this.runGuildCheck(t);
   }
 
@@ -212,6 +217,7 @@ export class Flow {
   private afterMembership(licence: { status: LicenceStatus; expiresAt: number | null }): void {
     switch (licence.status) {
       case 'active':
+        this.setLicenceEnd(licence.expiresAt);
         this.set({ busy: false, ready: { text: '', expiresInDays: daysLeft(licence.expiresAt) } });
         void this.runPreflight();
         return;
@@ -292,8 +298,16 @@ export class Flow {
       }
       return;
     }
-    this.set({ busy: false, ready: { text: '', expiresInDays: r.value.expiresInDays } });
+    const days = r.value.expiresInDays;
+    this.setLicenceEnd(r.value.expiresAt !== undefined ? r.value.expiresAt
+      : days === null ? null : Math.floor(Date.now() / 1000) + days * 86400);
+    this.set({ busy: false, ready: { text: '', expiresInDays: days } });
     void this.runPreflight();
+  }
+
+  /** Puts the licence end next to the profile in the title bar. null = lifetime. */
+  private setLicenceEnd(endsAt: number | null): void {
+    if (this.state.account) this.set({ account: { ...this.state.account, licenceEndsAt: endsAt } });
   }
 
   retryPreflight(): void {
@@ -400,10 +414,8 @@ export class Flow {
     try {
       r = await withTimeout(
         this.service.launch(err => {
-          // E_SESSION_LOST arrives out-of-band after the game session ends.
-          // The session is dead — only a new login helps.
-          if (this.alive(t)) this.toLogin();
-          else void err; // suppress unused warning
+          // Arrives out-of-band when the heartbeat ends the payload.
+          if (this.alive(t)) this.afterSessionEnd(err);
         }),
       );
     } catch {
@@ -423,6 +435,29 @@ export class Flow {
 
     // Payload is running; stay on 'waiting' until heartbeat ends (session lost → toLogin).
     this.set({ busy: false, waiting: { text: 'DayZ läuft. Viel Spaß!' } });
+  }
+
+  /**
+   * Why the running session stopped decides what the user sees: a run-out licence leads to the
+   * key screen (the login is still valid), a lock or a lost membership is shown with its code,
+   * anything else (session gone, payload quit) needs a new login.
+   */
+  private afterSessionEnd(err: ServiceError): void {
+    this.hasRun = false;
+    switch (err.code) {
+      case 'E_LICENCE_EXPIRED':
+        if (this.state.account) this.set({ account: { ...this.state.account, licenceEndsAt: undefined } });
+        this.toLicense(LICENCE_TEXT.expired);
+        return;
+      case 'E_LICENCE_REVOKED':
+      case 'E_HWID_MISMATCH':
+      case 'E_GUILD_MISSING':
+      case 'E_BANNED':
+        this.showError(errorFor(err.code), null, () => this.toLogin());
+        return;
+      default:
+        this.toLogin();
+    }
   }
 
   /** Cancels an active waitForTarget; navigates back to 'ready'. */
@@ -465,7 +500,7 @@ export class Flow {
 
   private toLogin(): void {
     this.cancel();
-    this.set({ busy: false, screen: 'login', login: { text: 'Noch nicht angemeldet.' } });
+    this.set({ busy: false, screen: 'login', account: null, login: { text: 'Noch nicht angemeldet.' } });
   }
 
   // ── Dev only ───────────────────────────────────────────────────────────────

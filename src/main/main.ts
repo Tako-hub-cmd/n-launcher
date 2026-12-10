@@ -70,6 +70,10 @@ function isApiUrl(url: string, apiHost: string, allowedPort: string): boolean {
   } catch { return false; }
 }
 
+// The profile picture: main loads it (service.loadAvatar) and hands the renderer a data: URI.
+// Only these two path shapes on Discord's CDN, nothing else there.
+const AVATAR_URL = /^https:\/\/cdn\.discordapp\.com\/(avatars\/\d{1,20}\/(a_)?[0-9a-f]{32}\.png\?size=64|embed\/avatars\/[0-5]\.png)$/;
+
 function lockDownSession(apiHost: string, allowedPort: string): void {
   const ses = session.defaultSession;
 
@@ -82,6 +86,8 @@ function lockDownSession(apiHost: string, allowedPort: string): void {
     const allowed =
       url.startsWith('file://') ||
       url.startsWith('devtools://') ||
+      url.startsWith('data:image/png;base64,') ||
+      AVATAR_URL.test(url) ||
       isApiUrl(url, apiHost, allowedPort);
     if (!allowed) log('warn', 'netz-sperre: blockiert', { url: safeLogUrl(url) });
     callback({ cancel: !allowed });
@@ -129,12 +135,23 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+function bringToFront(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  // Windows denies focus to a background app and only flashes the taskbar; a moment of
+  // always-on-top still lifts the launcher above the browser.
+  win.setAlwaysOnTop(true);
+  win.focus();
+  win.setAlwaysOnTop(false);
+}
+
 /**
  * Login and guild check go to the Worker; download/waitForTarget/launch use PayloadManager.
  * NEXUS_SERVICE=mock keeps a dev build fully offline (smoke test); a shipped build ignores it.
  * Returns { service, dispose } so before-quit can clean up any active PayloadManager.
  */
-function createService(): { service: LauncherService; dispose: () => Promise<void> } {
+function createService(win: BrowserWindow): { service: LauncherService; dispose: () => Promise<void> } {
   if (isDev && process.env['NEXUS_SERVICE'] === 'mock') {
     return { service: mockService, dispose: async () => {} };
   }
@@ -146,6 +163,7 @@ function createService(): { service: LauncherService; dispose: () => Promise<voi
     api,
     fetchFn,
     openExternal: url => shell.openExternal(url),
+    focusApp: () => bringToFront(win),
     hwid: async () => {
       const h = await computeHwid();
       return h.ok ? h.value.hash : null;
@@ -162,7 +180,7 @@ app.whenReady().then(() => {
   sweepOrphanRunDirs();
 
   const win = createWindow();
-  const { service, dispose: disposeService } = createService();
+  const { service, dispose: disposeService } = createService(win);
   const flow = new Flow(service, isDev, getScenario(), isDev ? devSamples : null);
   const disposeIpc = registerIpc(win, flow, indexUrl, isDev ? setScenario : null);
 
@@ -170,11 +188,7 @@ app.whenReady().then(() => {
   win.on('closed', disposeIpc);
   void win.loadFile(indexPath);
 
-  app.on('second-instance', () => {
-    if (win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  });
+  app.on('second-instance', () => bringToFront(win));
 
   // Graceful shutdown: await session revoke before the process exits.
   // isQuitting prevents the quit loop: app.quit() re-fires before-quit, so the guard exits early.

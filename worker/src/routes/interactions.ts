@@ -8,14 +8,16 @@ import {
   type Interaction, type InteractionOption,
 } from '../lib/interactions.js';
 import {
-  createKeys, keyInfo, licenceInfo, normalizeKey, resetDevice, revokeKey, TIERS, unrevokeLicence,
-  type LicenceStatus, type Tier,
+  accountInfo, createKeys, KEY_FILTERS, keyInfo, keysByHint, licenceInfo, listKeys, normalizeHint, normalizeKey,
+  resetDevice, revokeKey, revokeLicence, TIERS, unrevokeLicence,
+  type KeyFilter, type KeyListRow, type KeyState, type KeyView, type LicenceStatus, type Tier,
 } from '../lib/licence.js';
 import { appendAuditRaw } from '../lib/session.js';
 import type { Env } from '../types.js';
 import { handleComponent } from './tickets.js';
 
 const MAX_KEYS = 10;
+const LIST_MAX = 15;            // rows per /key list reply; keeps it under Discord's 2000 characters
 const TEXT_MAX = 200;           // note, reason
 const SNOWFLAKE = /^\d{1,20}$/;
 
@@ -58,9 +60,11 @@ type CommandHandler = (c: CommandCall) => Promise<Response>;
 
 const HANDLERS = new Map<string, CommandHandler>([
   ['key create', keyCreate],
+  ['key list', keyList],
   ['key info', keyShow],
   ['key revoke', keyRevoke],
   ['license info', licenceShow],
+  ['license revoke', licenceRevoke],
   ['license reset-device', licenceResetDevice],
   ['license unrevoke', licenceUnrevoke],
 ]);
@@ -96,6 +100,23 @@ function expiry(expiresAt: number | null, now: number): string {
 const STATUS_LABEL: Record<LicenceStatus, string> = {
   none: 'none', active: 'active', expired: 'expired', revoked: 'revoked', hwid_mismatch: 'different device',
 };
+
+const KEY_STATE_LABEL: Record<KeyState, string> = {
+  unused: 'unused', active: 'active', expired: 'expired', revoked: 'revoked',
+};
+const FILTER_LABEL: Record<KeyFilter, string> = {
+  active: 'active', unused: 'unused', expired: 'expired', revoked: 'revoked', all: '',
+};
+
+// One line per key: hint, tier, state, who redeemed it and until when.
+function keyLine(r: KeyListRow): string {
+  const head = `\`…${r.hint}\` · ${tierLabel(r.tier)} · **${KEY_STATE_LABEL[r.state]}**`;
+  if (!r.redeemedBy) return `${head} · created ${when(r.createdAt)} by <@${r.createdBy}>`;
+  const until = r.state === 'active'
+    ? (r.expiresAt === null ? 'lifetime' : `ends <t:${r.expiresAt}:R>`)
+    : r.state === 'expired' && r.expiresAt !== null ? `ended <t:${r.expiresAt}:R>` : null;
+  return [head, `<@${r.redeemedBy}>`, until, r.deviceBound ? 'device bound' : null].filter(Boolean).join(' · ');
+}
 
 // ---- option parsing (the client's option constraints are not trusted) -------------------------
 
@@ -145,31 +166,89 @@ async function keyCreate({ env, admin, opts, now }: CommandCall): Promise<Respon
   ].join('\n'));
 }
 
+// /key info takes the full key or, since admins rarely keep the plaintext, its last 4 characters.
 async function keyShow({ env, opts, now }: CommandCall): Promise<Response> {
+  const raw = opts.get('key');
+  const text = typeof raw === 'string' ? raw.slice(0, 64) : '';
   const k = keyOption(opts);
-  if (!k) return badKey();
-  const info = await keyInfo(env, k.key, now);
-  if (!info) return ephemeral(`Key …${k.hint} not found.`);
+  if (k) {
+    const info = await keyInfo(env, k.key, now);
+    if (!info) return ephemeral(`Key …${k.hint} not found.`);
+    return ephemeral((await keyDetail(env, info, now)).join('\n'));
+  }
+  const hint = normalizeHint(text);
+  if (!hint) return ephemeral("That's not a valid key. Format: `XXXX-XXXX-XXXX` or the last 4 characters.");
+  const matches = await keysByHint(env, hint);
+  if (matches.length === 0) return ephemeral(`No key ends in …${hint}.`);
+  if (matches.length === 1) return ephemeral((await keyDetail(env, matches[0]!, now)).join('\n'));
+  return ephemeral([
+    `${matches.length} keys end in …${hint}. Use the full key to pick one:`,
+    ...matches.map(m => `· ${tierLabel(m.tier)}, created ${when(m.createdAt)}, ` +
+      (m.redeemedBy ? `redeemed by <@${m.redeemedBy}>` : m.revoked ? 'revoked' : 'unused')),
+  ].join('\n'));
+}
 
+async function keyDetail(env: Env, info: KeyView, now: number): Promise<string[]> {
   const lines = [
-    `**Key …${k.hint}**`,
+    `**Key …${info.hint}**`,
     `Tier: ${tierLabel(info.tier)}`,
     `Created: by <@${info.createdBy}>, ${when(info.createdAt)}`,
     `Key revoked: ${yesNo(info.revoked)}`,
   ];
+  if (info.note) lines.push(`Note: ${info.note}`);
   // keyInfo.expiresAt is null for both "not redeemed" and "lifetime": decide by redeemedBy.
   if (!info.redeemedBy) {
     lines.push('Redeemed: not yet', 'Expires: the runtime starts when the key is redeemed');
-  } else {
-    lines.push(`Redeemed: by <@${info.redeemedBy}>${info.redeemedAt !== null ? `, ${when(info.redeemedAt)}` : ''}`);
-    const licence = await licenceInfo(env, info.redeemedBy, now);
-    if (!licence) {
-      lines.push('Expires: no license');
-    } else {
-      lines.push(`Expires: ${expiry(licence.expiresAt, now)}`, `License: ${STATUS_LABEL[licence.status]}`);
-    }
+    return lines;
   }
-  return ephemeral(lines.join('\n'));
+  lines.push(`Redeemed: by <@${info.redeemedBy}>${info.redeemedAt !== null ? `, ${when(info.redeemedAt)}` : ''}`);
+  const [licence, account] = await Promise.all([
+    licenceInfo(env, info.redeemedBy, now), accountInfo(env, info.redeemedBy, now),
+  ]);
+  if (!licence) {
+    lines.push('Expires: no license');
+  } else {
+    lines.push(
+      `Expires: ${expiry(licence.expiresAt, now)}`,
+      `License: ${STATUS_LABEL[licence.status]}`,
+      `Device bound: ${yesNo(licence.deviceBound)}`,
+    );
+  }
+  if (account.username) lines.push(`Discord name: ${account.username}`);
+  lines.push(`Last launcher login: ${account.lastLogin !== null ? `${when(account.lastLogin)} (<t:${account.lastLogin}:R>)` : 'never'}`);
+  return lines;
+}
+
+async function keyList({ env, opts, now }: CommandCall): Promise<Response> {
+  const f = opts.get('status') ?? 'active';
+  if (typeof f !== 'string' || !(KEY_FILTERS as readonly string[]).includes(f)) {
+    return ephemeral(`Unknown status. Allowed: ${KEY_FILTERS.join(', ')}.`);
+  }
+  const filter = f as KeyFilter;
+  let redeemer: string | undefined;
+  if (opts.has('user')) {
+    const u = userOption(opts);
+    if (!u) return badUser();
+    redeemer = u;
+  }
+  const t = opts.get('tier');
+  if (t !== undefined && !isTier(t)) {
+    return ephemeral(`Unknown tier. Allowed: ${Object.values(TIERS).map(x => x.label).join(', ')}.`);
+  }
+  const tier = t as Tier | undefined;
+
+  const { total, rows } = await listKeys(env, { filter, redeemer, tier, now, limit: LIST_MAX });
+  const scope = [
+    `${FILTER_LABEL[filter]} ${total === 1 ? 'key' : 'keys'}`.trim(),
+    tier ? `(${tierLabel(tier)})` : null,
+    redeemer ? `of <@${redeemer}>` : null,
+  ].filter(Boolean).join(' ');
+  if (total === 0) return ephemeral(`No ${scope}.`);
+  return ephemeral([
+    `**${total} ${scope}**${total > rows.length ? `, newest ${rows.length} shown` : ''}`,
+    ...rows.map(keyLine),
+    '`/key info` with the last 4 characters shows one key in full.',
+  ].join('\n'));
 }
 
 async function keyRevoke({ env, admin, opts, now }: CommandCall): Promise<Response> {
@@ -199,6 +278,7 @@ async function licenceShow({ env, opts, now }: CommandCall): Promise<Response> {
   if (!user) return badUser();
   const licence = await licenceInfo(env, user, now);
   if (!licence) return noLicence(user);
+  const account = await accountInfo(env, user, now);
   return ephemeral([
     `**License of <@${user}>**`,
     `Tier: ${tierLabel(licence.tier)}`,
@@ -206,7 +286,27 @@ async function licenceShow({ env, opts, now }: CommandCall): Promise<Response> {
     `Status: ${STATUS_LABEL[licence.status]}`,
     `Device bound: ${yesNo(licence.deviceBound)}`,
     `Device changes in the last 30 days: ${licence.resetsLast30d}`,
+    `Last launcher login: ${account.lastLogin !== null ? `${when(account.lastLogin)} (<t:${account.lastLogin}:R>)` : 'never'}`,
+    `Signed in right now: ${yesNo(account.activeSessions > 0)}`,
+    `Keys redeemed: ${account.keys.length
+      ? account.keys.map(k => `\`…${k.hint}\` ${tierLabel(k.tier)}`).join(', ')
+      : 'none'}`,
   ].join('\n'));
+}
+
+async function licenceRevoke({ env, admin, opts, now }: CommandCall): Promise<Response> {
+  const user = userOption(opts);
+  if (!user) return badUser();
+  const reason = textOption(opts, 'reason');
+  if (reason === null) return ephemeral(`The reason can be at most ${TEXT_MAX} characters.`);
+  const result = await revokeLicence(env, { discordId: user, by: admin, now });
+  if (result === 'no_licence') return noLicence(user);
+  if (result === 'already') return ephemeral(`The license of <@${user}> is already revoked.`);
+  await appendAuditRaw(env, admin, 'admin_licence_revoke', { discord_id: user, reason: reason ?? null });
+  return ephemeral(
+    `License of <@${user}> revoked. A running launcher stops the session at its next check (about 30 seconds); ` +
+    'a new start shows the lock. Undo with `/license unrevoke`.',
+  );
 }
 
 async function licenceResetDevice({ env, admin, opts, now }: CommandCall): Promise<Response> {

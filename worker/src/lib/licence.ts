@@ -1,7 +1,9 @@
 // Licence core: key generation, redeem, device binding, device-change quota.
-// Plaintext keys are never stored: licence_keys holds only key_hash (SHA-256 hex of the normalised
-// key) and key_hint (last 4 characters). Every function takes `now` (Unix s) explicitly.
-import { sha256hex } from './crypto.js';
+// Plaintext keys are never stored: licence_keys holds only key_hash and key_hint (last 4
+// characters). key_hash is HMAC-SHA-256 with the Worker secret KEY_PEPPER, so a database dump
+// alone cannot be searched for keys; keys created before the pepper keep their plain SHA-256 hash
+// and are still found. Every function takes `now` (Unix s) explicitly.
+import { hmacSha256hex, sha256hex } from './crypto.js';
 import { appendAuditRaw } from './session.js';
 import type { Env, LicenceKeyRow, LicenceRow } from '../types.js';
 
@@ -51,6 +53,23 @@ export function normalizeKey(raw: string): string | null {
   return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
 }
 
+// The hash a new key is stored under.
+async function storedHash(env: Env, key: string): Promise<string> {
+  return env.KEY_PEPPER ? hmacSha256hex(env.KEY_PEPPER, key) : sha256hex(key);
+}
+
+// Every hash a stored key can have: peppered first, then the pre-pepper SHA-256.
+async function hashCandidates(env: Env, key: string): Promise<string[]> {
+  const plain = await sha256hex(key);
+  return env.KEY_PEPPER ? [await hmacSha256hex(env.KEY_PEPPER, key), plain] : [plain];
+}
+
+// Last 4 characters as typed by an admin ("ABCD", "…abcd", "-ABCD"); null when not a valid hint.
+export function normalizeHint(raw: string): string | null {
+  const s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return s.length === 4 ? s : null;
+}
+
 export async function createKeys(
   env: Env,
   opts: { tier: Tier; count: number; createdBy: string; note?: string; now: number },
@@ -64,7 +83,7 @@ export async function createKeys(
     stmts.push(env.DB.prepare(`
       INSERT INTO licence_keys (key_hash, key_hint, tier, created_by, created_at, note)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(await sha256hex(key), key.slice(-4), opts.tier, opts.createdBy, opts.now, opts.note ?? null));
+    `).bind(await storedHash(env, key), key.slice(-4), opts.tier, opts.createdBy, opts.now, opts.note ?? null));
   }
   await env.DB.batch(stmts);
   await appendAuditRaw(env, opts.createdBy, 'licence_keys_create', {
@@ -73,11 +92,12 @@ export async function createKeys(
   return [...keys];
 }
 
-async function findKey(env: Env, rawKey: string): Promise<LicenceKeyRow | null> {
+export async function findKey(env: Env, rawKey: string): Promise<LicenceKeyRow | null> {
   const key = normalizeKey(rawKey);
   if (!key) return null;
-  return env.DB.prepare('SELECT * FROM licence_keys WHERE key_hash = ?')
-    .bind(await sha256hex(key)).first<LicenceKeyRow>();
+  const hashes = await hashCandidates(env, key);
+  return env.DB.prepare(`SELECT * FROM licence_keys WHERE key_hash IN (${hashes.map(() => '?').join(', ')})`)
+    .bind(...hashes).first<LicenceKeyRow>();
 }
 
 async function findLicence(env: Env, discordId: string): Promise<LicenceRow | null> {
@@ -148,7 +168,10 @@ export async function redeemKey(
   if (licence?.revoked_at != null) return { ok: false, code: 'E_LICENCE_REVOKED' };
   if (licence?.hwid != null && licence.hwid !== hwid) return { ok: false, code: 'E_HWID_MISMATCH' };
 
-  const keyHash = await sha256hex(key);
+  // The batch below matches the stored hash exactly, whichever scheme the key was created with.
+  const row = await findKey(env, key);
+  if (!row) return { ok: false, code: 'E_LICENCE_INVALID' };
+  const keyHash = row.key_hash;
   const [upsert, consume] = await env.DB.batch([
     env.DB.prepare(UPSERT_LICENCE_SQL).bind(discordId, now, hwid, keyHash),
     env.DB.prepare(CONSUME_KEY_SQL).bind(discordId, now, hwid, keyHash),
@@ -229,16 +252,16 @@ export async function licenceState(
   return view(row, status);
 }
 
-// `now` is part of the interface for callers that show remaining runtime; the row data is absolute.
-export async function keyInfo(env: Env, rawKey: string, _now: number): Promise<{
-  tier: string; createdBy: string; createdAt: number; redeemedBy: string | null;
-  redeemedAt: number | null; revoked: boolean; expiresAt: number | null;
-} | null> {
-  const row = await findKey(env, rawKey);
-  if (!row) return null;
+export interface KeyView {
+  hint: string; tier: string; createdBy: string; createdAt: number; redeemedBy: string | null;
+  redeemedAt: number | null; revoked: boolean; expiresAt: number | null; note: string | null;
+}
+
+async function keyView(env: Env, row: LicenceKeyRow): Promise<KeyView> {
   // expiresAt: the redeemer's licence expiry; null when not redeemed or lifetime.
   const licence = row.redeemed_by ? await findLicence(env, row.redeemed_by) : null;
   return {
+    hint: row.key_hint,
     tier: row.tier,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -246,6 +269,119 @@ export async function keyInfo(env: Env, rawKey: string, _now: number): Promise<{
     redeemedAt: row.redeemed_at,
     revoked: row.revoked_at !== null,
     expiresAt: licence?.expires_at ?? null,
+    note: row.note,
+  };
+}
+
+// `now` is part of the interface for callers that show remaining runtime; the row data is absolute.
+export async function keyInfo(env: Env, rawKey: string, _now: number): Promise<KeyView | null> {
+  const row = await findKey(env, rawKey);
+  return row ? keyView(env, row) : null;
+}
+
+// Keys whose last 4 characters are `hint` (normalised). Several keys can share a hint.
+export async function keysByHint(env: Env, hint: string, limit = 10): Promise<KeyView[]> {
+  const rows = await env.DB.prepare(
+    'SELECT * FROM licence_keys WHERE key_hint = ? ORDER BY created_at DESC LIMIT ?',
+  ).bind(hint, limit).all<LicenceKeyRow>();
+  return Promise.all((rows.results ?? []).map(r => keyView(env, r)));
+}
+
+// ---- key list --------------------------------------------------------------------------------
+
+export type KeyFilter = 'active' | 'unused' | 'expired' | 'revoked' | 'all';
+export const KEY_FILTERS: readonly KeyFilter[] = ['active', 'unused', 'expired', 'revoked', 'all'];
+
+// State of one key as an admin reads it. The runtime belongs to the redeemer's account licence.
+export type KeyState = 'unused' | 'active' | 'expired' | 'revoked';
+
+export interface KeyListRow {
+  hint: string; tier: string; state: KeyState; createdBy: string; createdAt: number;
+  redeemedBy: string | null; redeemedAt: number | null; username: string | null;
+  expiresAt: number | null; deviceBound: boolean; note: string | null;
+}
+
+// ?1 is always `now`. Constant SQL only; the values are bound.
+const KEY_STATE_SQL: Record<Exclude<KeyFilter, 'all'>, string> = {
+  unused: 'k.redeemed_by IS NULL AND k.revoked_at IS NULL',
+  active: `k.redeemed_by IS NOT NULL AND l.discord_id IS NOT NULL AND l.revoked_at IS NULL
+           AND (l.expires_at IS NULL OR l.expires_at > ?1)`,
+  expired: `k.redeemed_by IS NOT NULL AND l.discord_id IS NOT NULL AND l.revoked_at IS NULL
+            AND l.expires_at IS NOT NULL AND l.expires_at <= ?1`,
+  revoked: 'k.revoked_at IS NOT NULL OR (k.redeemed_by IS NOT NULL AND l.revoked_at IS NOT NULL)',
+};
+
+export async function listKeys(
+  env: Env,
+  opts: { filter: KeyFilter; redeemer?: string; tier?: Tier; now: number; limit: number },
+): Promise<{ total: number; rows: KeyListRow[] }> {
+  // ?1 is referenced in every query, so the number of bound values always matches.
+  const where = ['?1 IS NOT NULL'];
+  if (opts.filter !== 'all') where.push(`(${KEY_STATE_SQL[opts.filter]})`);
+  const args: (string | number)[] = [opts.now];
+  if (opts.redeemer) { args.push(opts.redeemer); where.push(`k.redeemed_by = ?${args.length}`); }
+  if (opts.tier) { args.push(opts.tier); where.push(`k.tier = ?${args.length}`); }
+  const from = `FROM licence_keys AS k
+    LEFT JOIN licences AS l ON l.discord_id = k.redeemed_by
+    LEFT JOIN users AS u ON u.discord_id = k.redeemed_by
+    WHERE ${where.join(' AND ')}`;
+
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS n ${from}`).bind(...args).first<{ n: number }>();
+  args.push(opts.limit);
+  const rows = await env.DB.prepare(`
+    SELECT k.key_hint, k.tier, k.created_by, k.created_at, k.redeemed_by, k.redeemed_at,
+           k.revoked_at AS key_revoked_at, k.note,
+           l.discord_id AS l_id, l.expires_at, l.revoked_at AS licence_revoked_at, l.hwid AS l_hwid,
+           u.username
+    ${from}
+    ORDER BY COALESCE(k.redeemed_at, k.created_at) DESC
+    LIMIT ?${args.length}
+  `).bind(...args).all<{
+    key_hint: string; tier: string; created_by: string; created_at: number; redeemed_by: string | null;
+    redeemed_at: number | null; key_revoked_at: number | null; note: string | null; l_id: string | null;
+    expires_at: number | null; licence_revoked_at: number | null; l_hwid: string | null; username: string | null;
+  }>();
+
+  return {
+    total: total?.n ?? 0,
+    rows: (rows.results ?? []).map(r => {
+      const state: KeyState =
+        r.key_revoked_at !== null || r.licence_revoked_at !== null ? 'revoked'
+        : r.redeemed_by === null ? 'unused'
+        : r.l_id !== null && (r.expires_at === null || r.expires_at > opts.now) ? 'active'
+        : 'expired';
+      return {
+        hint: r.key_hint, tier: r.tier, state, createdBy: r.created_by, createdAt: r.created_at,
+        redeemedBy: r.redeemed_by, redeemedAt: r.redeemed_at, username: r.username,
+        expiresAt: r.l_id !== null ? r.expires_at : null, deviceBound: r.l_hwid !== null, note: r.note,
+      };
+    }),
+  };
+}
+
+// ---- account ---------------------------------------------------------------------------------
+
+// What an admin needs about one account besides the licence: name, last login, open sessions, keys.
+export async function accountInfo(env: Env, discordId: string, now: number): Promise<{
+  username: string | null; lastLogin: number | null; activeSessions: number;
+  keys: { hint: string; tier: string; redeemedAt: number | null }[];
+}> {
+  const [user, login, sessions, keys] = await Promise.all([
+    env.DB.prepare('SELECT username FROM users WHERE discord_id = ?').bind(discordId).first<{ username: string }>(),
+    env.DB.prepare(
+      "SELECT MAX(created_at) AS t FROM audit_log WHERE discord_id = ? AND action = 'login'",
+    ).bind(discordId).first<{ t: number | null }>(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE discord_id = ? AND expires_at > ?')
+      .bind(discordId, now).first<{ n: number }>(),
+    env.DB.prepare(
+      'SELECT key_hint, tier, redeemed_at FROM licence_keys WHERE redeemed_by = ? ORDER BY redeemed_at DESC LIMIT 10',
+    ).bind(discordId).all<{ key_hint: string; tier: string; redeemed_at: number | null }>(),
+  ]);
+  return {
+    username: user?.username ?? null,
+    lastLogin: login?.t ?? null,
+    activeSessions: sessions?.n ?? 0,
+    keys: (keys.results ?? []).map(k => ({ hint: k.key_hint, tier: k.tier, redeemedAt: k.redeemed_at })),
   };
 }
 
@@ -276,7 +412,9 @@ export async function revokeKey(
 ): Promise<'key' | 'licence' | 'unknown'> {
   const key = normalizeKey(opts.rawKey);
   if (!key) return 'unknown';
-  const keyHash = await sha256hex(key);
+  const row = await findKey(env, key);
+  if (!row) return 'unknown';
+  const keyHash = row.key_hash;
   // Races with redeemKey are safe: redeem requires revoked_at IS NULL, this requires redeemed_by IS NULL.
   const k = await env.DB.prepare(`
     UPDATE licence_keys SET revoked_at = COALESCE(revoked_at, ?), revoked_by = COALESCE(revoked_by, ?)
@@ -295,6 +433,22 @@ export async function revokeKey(
     return 'licence';
   }
   return 'unknown';
+}
+
+// Locks an account's licence directly, without knowing a key. The launcher sees it at its next
+// /session/validate: at start, and every 30 s while the payload runs (which then stops).
+export async function revokeLicence(
+  env: Env,
+  opts: { discordId: string; by: string; now: number },
+): Promise<'revoked' | 'already' | 'no_licence'> {
+  const r = await env.DB.prepare(
+    'UPDATE licences SET revoked_at = ? WHERE discord_id = ? AND revoked_at IS NULL',
+  ).bind(opts.now, opts.discordId).run();
+  if (r.meta.changes === 1) {
+    await appendAuditRaw(env, opts.by, 'licence_revoke', { discord_id: opts.discordId });
+    return 'revoked';
+  }
+  return (await findLicence(env, opts.discordId)) ? 'already' : 'no_licence';
 }
 
 export async function unrevokeLicence(env: Env, discordId: string): Promise<boolean> {

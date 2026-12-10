@@ -72,6 +72,23 @@ const SESSION_VALIDATE_GRACE_CODES = new Set([
   'E_TIMEOUT', 'E_RATE_LIMIT', 'E_INTERNAL',
 ]);
 
+// Fatal codes the launcher shows as they are, so the user learns why the session ended
+// (an admin locked the licence, the user left the Discord server, …). Others become E_SESSION_LOST.
+const SESSION_END_CODES = new Set([
+  'E_LICENCE_REVOKED', 'E_LICENCE_EXPIRED', 'E_HWID_MISMATCH', 'E_GUILD_MISSING', 'E_BANNED', 'E_TOKEN_EXPIRED',
+]);
+
+// /session/validate answers 200 for a locked or expired licence; licenceStatus says which.
+const LICENCE_END_CODE: Record<string, string> = {
+  revoked: 'E_LICENCE_REVOKED',
+  expired: 'E_LICENCE_EXPIRED',
+  hwid_mismatch: 'E_HWID_MISMATCH',
+  none: 'E_LICENCE_REVOKED',
+};
+
+/** Same shape as GET /session/validate; only licenceStatus matters for the heartbeat. */
+interface ValidateAnswer { licenceStatus?: string }
+
 function mkErr(code: string): ServiceError {
   return toServiceError(code);
 }
@@ -498,22 +515,27 @@ export class PayloadManager {
             }
             beatToken = null; // single-use
 
-            // Classify the /session/validate response:
+            // Classify the GET /session/validate response (the Worker serves only GET there):
             //   null  → backend unreachable (network throw or retryable error code) → grace
-            //   false → backend says session is dead (fatal code) → kill
-            //   true  → session is active → reset deadline
+            //   false → session or licence is dead (fatal code, or licence not active) → kill
+            //   true  → session and licence are active → reset deadline
             let sessionValid: boolean | null = null;
+            let endCode = 'E_SESSION_LOST';
             try {
-              const vr = await this.deps.api.post<{ valid: boolean }>(
+              const vr = await this.deps.api.get<ValidateAnswer>(
                 '/session/validate',
                 { token: this.deps.sessionToken, hwid: this.deps.hwid },
               );
               if (vr.ok) {
-                sessionValid = vr.value.valid;
+                // An admin lock (/license revoke) or the runtime ending shows up here, not as an error.
+                const status = vr.value.licenceStatus;
+                sessionValid = status === undefined || status === 'active';
+                if (!sessionValid) endCode = LICENCE_END_CODE[status ?? ''] ?? 'E_SESSION_LOST';
               } else if (SESSION_VALIDATE_GRACE_CODES.has(vr.error.code)) {
                 sessionValid = null; // transient (500, 429, timeout) — grace
               } else {
-                sessionValid = false; // fatal (expired, banned, licence, etc.) — kill
+                sessionValid = false; // fatal (expired, banned, left the server, …) — kill
+                if (SESSION_END_CODES.has(vr.error.code)) endCode = vr.error.code;
               }
             } catch {
               sessionValid = null; // network unreachable — grace
@@ -524,7 +546,7 @@ export class PayloadManager {
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: true }));
             } else if (!sessionValid) {
-              abortReason = { ok: false, error: mkErr('E_SESSION_LOST') };
+              abortReason = { ok: false, error: mkErr(endCode) };
               // Await the response flush so the payload receives the rejection
               // before closeAllConnections() (called inside the abort handler) can destroy the socket.
               await new Promise<void>(r => {

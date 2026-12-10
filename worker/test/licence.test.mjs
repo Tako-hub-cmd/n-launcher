@@ -340,14 +340,15 @@ test('keyInfo', async () => {
   const { createKeys, redeemKey, keyInfo } = await L();
   const env = createEnv();
   const [key] = await createKeys(env, { tier: '3d', count: 1, createdBy: 'admin', now: 1000 });
+  const hint = key.slice(-4);
   assert.deepEqual(await keyInfo(env, key, 1000), {
-    tier: '3d', createdBy: 'admin', createdAt: 1000, redeemedBy: null, redeemedAt: null,
-    revoked: false, expiresAt: null,
+    hint, tier: '3d', createdBy: 'admin', createdAt: 1000, redeemedBy: null, redeemedAt: null,
+    revoked: false, expiresAt: null, note: null,
   });
   await redeemKey(env, { discordId: 'u1', rawKey: key, hwid: H1, now: 2000 });
   assert.deepEqual(await keyInfo(env, key.replace(/-/g, ' ').toLowerCase(), 2000), {
-    tier: '3d', createdBy: 'admin', createdAt: 1000, redeemedBy: 'u1', redeemedAt: 2000,
-    revoked: false, expiresAt: 2000 + 259200,
+    hint, tier: '3d', createdBy: 'admin', createdAt: 1000, redeemedBy: 'u1', redeemedAt: 2000,
+    revoked: false, expiresAt: 2000 + 259200, note: null,
   });
   assert.equal(await keyInfo(env, 'ZZZZ-ZZZZ-ZZZZ', 2000), null);
   assert.equal(await keyInfo(env, 'bad', 2000), null);

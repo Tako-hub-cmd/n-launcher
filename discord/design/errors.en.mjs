@@ -26,4 +26,9 @@ export const ERRORS_EN = {
   E_FW_FLASH: { message: 'Firmware flash failed.', recommendation: 'Unplug the device, plug it back in and try again.' },
   E_BUSY: { message: 'A check is already running.', recommendation: 'Please wait, then try again.' },
   E_FORBIDDEN: { message: 'No permission for this action.', recommendation: 'Contact the administrator.' },
+  E_MANIFEST_SIGNATURE: { message: 'Manifest signature is invalid.', recommendation: 'Restart the app or reinstall it.' },
+  E_PAYLOAD_VERSION: { message: 'Payload version is outdated.', recommendation: 'Restart the app and update the launcher.' },
+  E_TARGET_TIMEOUT: { message: "The game process didn't start.", recommendation: 'Start DayZ_x64.exe and try again.' },
+  E_SESSION_LOST: { message: 'Connection to the payload was lost.', recommendation: 'Restart the launcher.' },
+  E_PAYLOAD_SIZE: { message: "Payload size doesn't match.", recommendation: 'Check your internet connection and download again.' },
 };

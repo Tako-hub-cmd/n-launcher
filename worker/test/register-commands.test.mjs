@@ -107,11 +107,14 @@ test('run registers commands for the staging guild and prints only names, count 
   const f = fakeFetch({
     'GET /applications/@me': () => ({ json: APP }),
     'PUT /applications/app-staging/guilds/guild-1/commands': (c) => ({ json: c.body.map((x, i) => ({ id: `id${i}`, ...x })) }),
+    'GET /applications/app-staging/commands': () => ({ json: [] }),
   });
   const out = [];
   await run({ argv: [], fetchImpl: f.fetchImpl, log: (s) => out.push(s), ...files() });
   const put = f.calls.find(c => c.method === 'PUT');
   assert.deepEqual(put.body, COMMANDS);
+  assert.ok(!f.calls.some(c => c.method === 'PUT' && c.path === '/applications/app-staging/commands'),
+    'no global overwrite when there is nothing to remove');
   assert.equal(put.headers.Authorization, `Bot ${TOKEN}`);
   const text = out.join('\n');
   assert.match(text, /\/key/);
@@ -126,9 +129,26 @@ test('run --env prod uses [env.prod.vars]', async () => {
   const f = fakeFetch({
     'GET /applications/@me': () => ({ json: { ...APP, id: 'app-prod' } }),
     'PUT /applications/app-prod/guilds/guild-2/commands': (c) => ({ json: c.body }),
+    'GET /applications/app-prod/commands': () => ({ json: [] }),
   });
   await run({ argv: ['--env', 'prod'], fetchImpl: f.fetchImpl, log: () => {}, ...files() });
   assert.ok(f.calls.some(c => c.method === 'PUT' && c.path === '/applications/app-prod/guilds/guild-2/commands'));
+});
+
+test('run removes leftover global commands of the old bot and names them', async () => {
+  const f = fakeFetch({
+    'GET /applications/@me': () => ({ json: APP }),
+    'PUT /applications/app-staging/guilds/guild-1/commands': (c) => ({ json: c.body }),
+    'GET /applications/app-staging/commands': () => ({ json: [{ id: '1', name: 'ban' }, { id: '2', name: 'ping' }] }),
+    'PUT /applications/app-staging/commands': (c) => ({ json: c.body }),
+  });
+  const out = [];
+  await run({ argv: [], fetchImpl: f.fetchImpl, log: (s) => out.push(s), ...files() });
+  const wipe = f.calls.find(c => c.method === 'PUT' && c.path === '/applications/app-staging/commands');
+  assert.deepEqual(wipe.body, []);
+  // The guild list is written first, so a failure here never leaves the server without /key.
+  assert.ok(f.calls.indexOf(wipe) > f.calls.findIndex(c => c.path.endsWith('/guilds/guild-1/commands')));
+  assert.match(out.join('\n'), /2 alte globale Befehle entfernt: \/ban, \/ping/);
 });
 
 test('run --ids-only registers nothing and lists verify_key, #tickets and Team', async () => {

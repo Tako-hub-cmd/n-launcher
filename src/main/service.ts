@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { LauncherService, LicenceStatus, Result } from '../types';
 import { daysLeft } from '../types';
 import type { ApiClient, FetchFn } from './api';
+import { Buffer } from 'node:buffer';
 import { toServiceError } from './api';
 import { login, type AuthDeps, type LoginSession } from './auth';
 import { PayloadManager, sweepOrphanRunDirs } from './payload';
@@ -37,6 +38,39 @@ function nexusLogPath(): string {
 
 const NEXUS_ENDPOINT = 'http://127.0.0.1';
 
+// The Worker session lives 15 minutes and is extended only by POST /auth/refresh. Without this,
+// a launcher left open (or a game session) would lose its login after 15 minutes.
+const SESSION_REFRESH_MS = 10 * 60 * 1000;
+
+const AVATAR_TIMEOUT_MS = 4000;
+const AVATAR_MAX_BYTES = 256 * 1024;
+
+/**
+ * The Discord profile picture as a data: URI, so the renderer needs no network access.
+ * Only Discord's CDN is asked, with an id and hash that passed a strict check; on any problem
+ * the renderer shows the initial letter instead.
+ */
+export async function loadAvatar(fetchFn: FetchFn, userId: string, hash: string | null): Promise<string | null> {
+  if (!/^\d{1,20}$/.test(userId)) return null;
+  let url: string;
+  if (hash === null) {
+    url = `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(userId) >> 22n) % 6n)}.png`;
+  } else if (/^(a_)?[0-9a-f]{32}$/.test(hash)) {
+    url = `https://cdn.discordapp.com/avatars/${userId}/${hash}.png?size=64`;
+  } else {
+    return null;
+  }
+  try {
+    const res = await fetchFn(url, { signal: AbortSignal.timeout(AVATAR_TIMEOUT_MS) });
+    if (!res.ok || res.headers.get('content-type')?.split(';')[0]?.trim() !== 'image/png') return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0 || buf.length > AVATAR_MAX_BYTES) return null;
+    return `data:image/png;base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Keeps the manager and the materialize output together so launch() can use them. */
 interface ActiveRun {
   manager: PayloadManager;
@@ -64,6 +98,24 @@ export function createWorkerService(
 
   // One ActiveRun per run; replaced on each new download.
   let currentRun: ActiveRun | null = null;
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopRefresh(): void {
+    if (refreshTimer !== null) clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+
+  // Keeps the session alive while the launcher is open. A failed refresh is not fatal here:
+  // the next call that needs the session reports E_TOKEN_EXPIRED and the flow asks for a login.
+  function startRefresh(token: string): void {
+    stopRefresh();
+    refreshTimer = setInterval(() => {
+      void deps.api.post<{ expiresAt: number }>('/auth/refresh', { token }).then(r => {
+        if (!r.ok && r.error.code === 'E_TOKEN_EXPIRED') stopRefresh();
+      }).catch(() => { /* network: try again next interval */ });
+    }, SESSION_REFRESH_MS);
+    refreshTimer.unref?.();
+  }
 
   async function disposeRun(): Promise<void> {
     const r = currentRun;
@@ -71,15 +123,23 @@ export function createWorkerService(
     if (r) await r.manager.cleanup();
   }
 
+  async function dispose(): Promise<void> {
+    stopRefresh();
+    await disposeRun();
+  }
+
   const service: LauncherService = {
     ...rest,
 
     async login(onStatus) {
       session = null;
+      stopRefresh();
       const r = await login(deps, onStatus);
       if (!r.ok) return r;
       session = r.value;
-      return { ok: true, value: { user: r.value.user } };
+      startRefresh(r.value.token);
+      const avatar = await loadAvatar(deps.fetchFn, r.value.userId, r.value.avatar);
+      return { ok: true, value: { user: r.value.user, avatar } };
     },
 
     async checkGuild() {
@@ -94,11 +154,12 @@ export function createWorkerService(
       return r;
     },
 
-    async redeem(key, hwid): Promise<Result<{ expiresInDays: number | null }>> {
+    async redeem(key, hwid): Promise<Result<{ expiresInDays: number | null; expiresAt: number | null }>> {
       if (!session) return expired;
       const r = await deps.api.post<RedeemResponse>('/licence/redeem', { token: session.token, hwid, body: { key } });
       if (!r.ok) return r;
-      return { ok: true, value: { expiresInDays: daysLeft(r.value.expiresAt ?? null) } };
+      const expiresAt = r.value.expiresAt ?? null;
+      return { ok: true, value: { expiresInDays: daysLeft(expiresAt), expiresAt } };
     },
 
     async requestLicence(): Promise<Result<{ url: string }>> {
@@ -206,5 +267,5 @@ export function createWorkerService(
     },
   };
 
-  return { service, dispose: disposeRun };
+  return { service, dispose };
 }

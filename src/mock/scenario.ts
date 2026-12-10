@@ -186,16 +186,23 @@ function sampleChecks(): PreflightCheck[] {
   });
 }
 
+// Signed in, no licence yet; and signed in with 27 days or 5 hours left (the warning colour).
+const SIGNED_IN = { account: { name: 'nutzer', avatar: null } };
+const LICENSED = (seconds: number) => ({
+  account: { name: 'nutzer', avatar: null, licenceEndsAt: Math.floor(Date.now() / 1000) + seconds },
+});
+
 export const devSamples: Record<ScreenName, Partial<AppState>> = {
   splash: { splash: { progress: 68, text: 'Sitzung wird vorbereitet…' } },
   login: { login: { text: 'Noch nicht angemeldet.' } },
-  guild: { guild: { text: 'Noch kein Mitglied. Tritt dem Server bei.', inviteUrl: MOCK_INVITE_URL, pollsLeft: 47 } },
-  license: { license: { text: 'Gib deinen Lizenzschlüssel ein.', error: '' } },
+  guild: { ...SIGNED_IN, guild: { text: 'Noch kein Mitglied. Tritt dem Server bei.', inviteUrl: MOCK_INVITE_URL, pollsLeft: 47 } },
+  license: { ...SIGNED_IN, license: { text: 'Gib deinen Lizenzschlüssel ein.', error: '' } },
   preflight: {
+    ...LICENSED(27 * 86400),
     preflight: { text: `${ERRORS.preflight.code} · ${ERRORS.preflight.message}`, checks: sampleChecks(), failed: true },
   },
-  download: { download: { ...progress(TOTAL_BYTES * 0.42, 71_000_000, 'pending'), text: 'Dateien werden heruntergeladen…' } },
-  waiting: { waiting: { text: 'Starte DayZ und tritt einem Server bei.' } },
-  ready: { ready: { text: 'Installation geprüft und bereit.', expiresInDays: 27 } },
-  error: { error: { ...ERRORS.network, canRetry: true, canGoBack: true } },
+  download: { ...LICENSED(27 * 86400), download: { ...progress(TOTAL_BYTES * 0.42, 71_000_000, 'pending'), text: 'Dateien werden heruntergeladen…' } },
+  waiting: { ...LICENSED(5 * 3600), waiting: { text: 'Starte DayZ und tritt einem Server bei.' } },
+  ready: { ...LICENSED(27 * 86400), ready: { text: 'Installation geprüft und bereit.', expiresInDays: 27 } },
+  error: { ...SIGNED_IN, error: { ...ERRORS.network, canRetry: true, canGoBack: true } },
 };

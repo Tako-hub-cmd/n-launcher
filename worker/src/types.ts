@@ -17,6 +17,9 @@ export interface Env {
   DISCORD_CLIENT_SECRET: string;
   DISCORD_BOT_TOKEN:     string;
   TURNSTILE_SECRET:      string;
+  // Secret for licence key hashes (HMAC-SHA-256). Set once, never rotate: keys created with one
+  // pepper cannot be found with another. Without it, new keys fall back to plain SHA-256.
+  KEY_PEPPER?:           string;
 }
 
 export interface SessionRow {
@@ -41,7 +44,7 @@ export interface UserRow {
 
 // The plaintext key is never stored; only its hash and last 4 characters.
 export interface LicenceKeyRow {
-  key_hash:    string;          // SHA-256 hex of the normalised key (XXXX-XXXX-XXXX)
+  key_hash:    string;          // HMAC-SHA-256 (KEY_PEPPER) or, for older keys, SHA-256 hex of the normalised key
   key_hint:    string;          // last 4 characters
   tier:        string;          // 1d | 3d | 1w | 1m | lifetime
   created_by:  string;

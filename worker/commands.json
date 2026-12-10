@@ -30,10 +30,42 @@
       },
       {
         "type": 1,
-        "name": "info",
-        "description": "Tier, creator, redeemer and expiry of a key",
+        "name": "list",
+        "description": "Lists keys with redeemer, runtime and device binding",
         "options": [
-          { "type": 3, "name": "key", "description": "Key in the format XXXX-XXXX-XXXX", "required": true }
+          {
+            "type": 3,
+            "name": "status",
+            "description": "Which keys (default: active)",
+            "choices": [
+              { "name": "Active (redeemed, runtime left)", "value": "active" },
+              { "name": "Unused", "value": "unused" },
+              { "name": "Expired", "value": "expired" },
+              { "name": "Revoked", "value": "revoked" },
+              { "name": "All", "value": "all" }
+            ]
+          },
+          { "type": 6, "name": "user", "description": "Only keys redeemed by this account" },
+          {
+            "type": 3,
+            "name": "tier",
+            "description": "Only this tier",
+            "choices": [
+              { "name": "1 Day", "value": "1d" },
+              { "name": "3 Days", "value": "3d" },
+              { "name": "1 Week", "value": "1w" },
+              { "name": "1 Month", "value": "1m" },
+              { "name": "Lifetime", "value": "lifetime" }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "info",
+        "description": "Tier, creator, redeemer, expiry, device and last login of a key",
+        "options": [
+          { "type": 3, "name": "key", "description": "Full key XXXX-XXXX-XXXX or its last 4 characters", "required": true, "max_length": 64 }
         ]
       },
       {
@@ -57,9 +89,18 @@
       {
         "type": 1,
         "name": "info",
-        "description": "Tier, expiry, device binding and device changes of an account",
+        "description": "Tier, expiry, device, last login and keys of an account",
         "options": [
           { "type": 6, "name": "user", "description": "Discord account", "required": true }
+        ]
+      },
+      {
+        "type": 1,
+        "name": "revoke",
+        "description": "Locks an account's license; a running launcher stops",
+        "options": [
+          { "type": 6, "name": "user", "description": "Discord account", "required": true },
+          { "type": 3, "name": "reason", "description": "Reason, saved in the audit log", "max_length": 200 }
         ]
       },
       {

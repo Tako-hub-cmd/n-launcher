@@ -97,9 +97,19 @@ export interface ErrorView {
   canGoBack: boolean;
 }
 
+/** The signed-in Discord account, shown in the title bar. */
+export interface AccountView {
+  name: string;
+  /** data: URI of the Discord avatar (main process loads it); null = initial letter. */
+  avatar: string | null;
+  /** Licence end, unix seconds. null = lifetime, undefined = no active licence known yet. */
+  licenceEndsAt?: number | null;
+}
+
 export interface AppState {
   screen: ScreenName;
   busy: boolean;
+  account: AccountView | null;
   splash: { progress: number; text: string };
   login: { text: string };
   guild: { text: string; inviteUrl: string; pollsLeft: number };
@@ -119,10 +129,11 @@ export interface AppState {
  */
 export interface LauncherService {
   boot(onStep: (progress: number, text: string) => void): Promise<Result<void>>;
-  login(onStatus: (text: string) => void): Promise<Result<{ user: string }>>;
+  /** avatar: data: URI of the profile picture, when it could be loaded. */
+  login(onStatus: (text: string) => void): Promise<Result<{ user: string; avatar?: string | null }>>;
   checkGuild(): Promise<Result<{ isMember: boolean; inviteUrl: string; licence: { status: LicenceStatus; expiresAt: number | null } }>>;
-  /** expiresInDays null = lifetime. */
-  redeem(key: string, hwid: string): Promise<Result<{ expiresInDays: number | null }>>;
+  /** expiresInDays null = lifetime; expiresAt (unix s) when the service knows it. */
+  redeem(key: string, hwid: string): Promise<Result<{ expiresInDays: number | null; expiresAt?: number | null }>>;
   /** Opens (or finds) a licence ticket in Discord; url is the thread. */
   requestLicence(): Promise<Result<{ url: string }>>;
   preflight(onCheck: (check: PreflightCheck) => void, resumeFrom?: CheckId): Promise<Result<void>>;

@@ -304,3 +304,63 @@ test('cleanup after materialize removes the file; idempotent', async () => {
   await manager.cleanup();
   await w.close();
 });
+
+// ── Heartbeat: the running payload asks the launcher, the launcher asks the Worker ──
+
+async function beatOnce(validate) {
+  const w = await fakeServer({ '/session/validate': validate });
+  const manager = new mod.PayloadManager(makeDeps(w.base, fetch));
+  const ended = manager.heartbeat(60_000);
+  await manager.heartbeatReady;
+  const local = `http://127.0.0.1:${manager.heartbeatPort}`;
+  const post = (path, body) => fetch(local + path, { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+  const hello = await post('/hello', { nonce: 'N1' });
+  const beat = await post('/beat', { token: hello.token });
+  return { w, manager, ended, beat };
+}
+
+test('heartbeat: GET /session/validate with token and HWID; active licence keeps the payload running', async () => {
+  let seen;
+  const { w, manager, ended, beat } = await beatOnce((u, send) => {
+    seen = u;
+    send(200, { ok: true, tier: '1m', expiresAt: 0, admin: false, licenceStatus: 'active', licence: { tier: '1m', expiresAt: null } });
+  });
+  assert.deepEqual(beat, { ok: true });
+  assert.deepEqual(w.calls.filter(c => c.path === '/session/validate').map(c => c.method), ['GET']);
+  assert.ok(seen);
+  await manager.cleanup();
+  assert.deepEqual(await ended, { ok: true, value: undefined });
+  await w.close();
+});
+
+test('heartbeat: a licence locked or run out in the meantime ends the payload with its own code', async () => {
+  for (const [status, code] of [
+    ['revoked', 'E_LICENCE_REVOKED'],
+    ['expired', 'E_LICENCE_EXPIRED'],
+    ['hwid_mismatch', 'E_HWID_MISMATCH'],
+  ]) {
+    const { w, ended, beat } = await beatOnce((_u, send) =>
+      send(200, { ok: true, tier: 'x', expiresAt: 0, admin: false, licenceStatus: status, licence: null }));
+    assert.deepEqual(beat, { ok: false }, status);
+    const r = await ended;
+    assert.equal(r.ok, false, status);
+    assert.equal(r.error.code, code, status);
+    await w.close();
+  }
+});
+
+test('heartbeat: leaving the Discord server ends the payload; a Worker hiccup does not', async () => {
+  let { w, ended, beat } = await beatOnce((_u, send) =>
+    send(403, { ok: false, error: { code: 'E_GUILD_MISSING', message: 'x' } }));
+  assert.deepEqual(beat, { ok: false });
+  assert.equal((await ended).error.code, 'E_GUILD_MISSING');
+  await w.close();
+
+  let manager;
+  ({ w, manager, ended, beat } = await beatOnce((_u, send) =>
+    send(500, { ok: false, error: { code: 'E_INTERNAL', message: 'x' } })));
+  assert.deepEqual(beat, { ok: true }, 'grace on a 500');
+  await manager.cleanup();
+  assert.equal((await ended).ok, true);
+  await w.close();
+});

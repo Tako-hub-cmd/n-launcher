@@ -88,8 +88,11 @@ const browser = (query = s => `code=C1&state=${s}`) => {
   };
 };
 
+// Stands in for Discord's CDN: never a real network request from the tests.
+const avatarFetch = async () => new Response('nope', { status: 404 });
+
 function deps(w, b, extra = {}) {
-  return { api: mod.createApi(w.base, fetch), openExternal: b.openExternal, hwid: async () => 'H'.repeat(64), ports: PORTS, timeoutMs: 2000, ...extra };
+  return { api: mod.createApi(w.base, fetch), fetchFn: avatarFetch, openExternal: b.openExternal, hwid: async () => 'H'.repeat(64), ports: PORTS, timeoutMs: 2000, ...extra };
 }
 
 test('happy path: start, browser, callback, session', async () => {
@@ -98,7 +101,7 @@ test('happy path: start, browser, callback, session', async () => {
   const status = [];
   const r = await mod.login(deps(w, b), s => status.push(s));
   await w.close();
-  assert.deepEqual(r, { ok: true, value: { token: 'T1', user: 'tako', member: true, inviteUrl: 'https://discord.gg/abc' } });
+  assert.deepEqual(r, { ok: true, value: { token: 'T1', user: 'tako', userId: '1', avatar: null, member: true, inviteUrl: 'https://discord.gg/abc' } });
   assert.equal(w.calls[0].query.get('redirect_uri'), `http://127.0.0.1:${PORTS[0]}/callback`);
   const cb = w.calls.find(c => c.path === '/auth/discord/callback');
   assert.deepEqual(cb.body, { code: 'C1', state: 'S1', hwid: 'H'.repeat(64) });
@@ -136,6 +139,53 @@ test('state mismatch from the browser → E_AUTH_STATE, code never reaches the W
   await w.close();
   assert.equal(r.error.code, 'E_AUTH_STATE');
   assert.ok(!w.calls.some(c => c.path === '/auth/discord/callback'));
+});
+
+/** Like browser(), but keeps the loopback page so its headers and body can be checked. */
+const pageBrowser = query => {
+  const seen = {};
+  return {
+    seen,
+    openExternal: async url => {
+      const u = new URL(url);
+      setTimeout(async () => {
+        const res = await fetch(`${u.searchParams.get('redirect_uri')}?${query(u.searchParams.get('state'))}`);
+        seen.headers = res.headers;
+        seen.body = await res.text();
+      }, 10);
+    },
+  };
+};
+const pageLoaded = async seen => { for (let i = 0; i < 50 && seen.body === undefined; i++) await new Promise(r => setTimeout(r, 20)); };
+
+test('callback page: brings the launcher to front, hides the code, shows the outcome', async () => {
+  const w = await fakeWorker();
+  const b = pageBrowser(s => `code=C1&state=${s}`);
+  let focused = 0;
+  const r = await mod.login(deps(w, b, { focusApp: () => { focused++; } }), () => {});
+  await w.close();
+  await pageLoaded(b.seen);
+  assert.ok(r.ok);
+  assert.equal(focused, 1);
+  assert.equal(b.seen.headers.get('referrer-policy'), 'no-referrer');
+  const csp = b.seen.headers.get('content-security-policy');
+  const nonce = /script-src 'nonce-([^']+)'/.exec(csp)?.[1];
+  assert.ok(nonce, 'script runs only with a per-request nonce');
+  assert.ok(b.seen.body.includes(`<script nonce="${nonce}">`));
+  assert.match(b.seen.body, /Anmeldung bestätigt/);
+  assert.match(b.seen.body, /history\.replaceState/);
+  assert.ok(!b.seen.body.includes('C1'), 'the OAuth code is never echoed into the page');
+});
+
+test('callback page: a cancel in Discord shows the cancelled state', async () => {
+  const w = await fakeWorker();
+  const b = pageBrowser(s => `error=access_denied&state=${s}`);
+  let focused = 0;
+  await mod.login(deps(w, b, { focusApp: () => { focused++; } }), () => {});
+  await w.close();
+  await pageLoaded(b.seen);
+  assert.equal(focused, 1);
+  assert.match(b.seen.body, /Anmeldung abgebrochen/);
 });
 
 test('user cancels in Discord → E_AUTH_CODE with a plain message', async () => {
@@ -199,11 +249,11 @@ test('checkGuild: member, non-member, no session; token and HWID sent as headers
       : send(403, { ok: false, error: { code: 'E_GUILD_MISSING', message: 'x' } }),
   });
   const rest = { boot: async () => ({ ok: true }) };
-  const svc = mod.createWorkerService(rest, deps(w, browser()));
+  const svc = mod.createWorkerService(rest, deps(w, browser())).service;
   const none = { status: 'none', expiresAt: null };
 
   assert.equal((await svc.checkGuild()).error.code, 'E_TOKEN_EXPIRED');
-  assert.deepEqual(await svc.login(() => {}), { ok: true, value: { user: 'tako' } });
+  assert.deepEqual(await svc.login(() => {}), { ok: true, value: { user: 'tako', avatar: null } });
   assert.deepEqual(await svc.checkGuild(), { ok: true, value: { isMember: false, inviteUrl: 'https://discord.gg/abc', licence: none } });
   member = true;
   assert.deepEqual(await svc.checkGuild(), { ok: true, value: { isMember: true, inviteUrl: 'https://discord.gg/abc', licence: none } });
@@ -216,7 +266,7 @@ test('checkGuild: member, non-member, no session; token and HWID sent as headers
 test('checkGuild passes licence status through', async () => {
   let answer;
   const w = await fakeWorker({ '/session/validate': (_u, send) => send(200, { ok: true, tier: 'x', expiresAt: 0, admin: false, ...answer }) });
-  const svc = mod.createWorkerService({}, deps(w, browser()));
+  const svc = mod.createWorkerService({}, deps(w, browser())).service;
   await svc.login(() => {});
 
   answer = { licenceStatus: 'active', licence: { tier: '1m', expiresAt: 1_900_000_000 } };
@@ -235,10 +285,10 @@ test('checkGuild passes licence status through', async () => {
 test('redeem sends key, token and HWID', async () => {
   let expiresAt = nowS() + 3 * 86400;
   const w = await fakeWorker({ '/licence/redeem': (_u, send) => send(200, { ok: true, tier: 'x', expiresAt }) });
-  const svc = mod.createWorkerService({}, deps(w, browser()));
+  const svc = mod.createWorkerService({}, deps(w, browser())).service;
   await svc.login(() => {});
 
-  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: 3 } });
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: 3, expiresAt } });
   const c = w.calls.find(x => x.path === '/licence/redeem');
   assert.equal(c.method, 'POST');
   assert.deepEqual(c.body, { key: 'ABCD-EFGH-JKMN' });
@@ -246,15 +296,57 @@ test('redeem sends key, token and HWID', async () => {
   assert.equal(c.headers['x-hwid'], 'K'.repeat(64));
 
   expiresAt = null;
-  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: null } });
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: null, expiresAt: null } });
   expiresAt = nowS() - 10;
-  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: 0 } });
+  assert.deepEqual(await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64)), { ok: true, value: { expiresInDays: 0, expiresAt } });
+  await w.close();
+});
+
+test('loadAvatar: only Discord CDN avatar URLs, PNG only, data: URI out; anything odd -> null', async () => {
+  const PNG = Buffer.from('89504e470d0a1a0a0000', 'hex');
+  const seen = [];
+  const cdn = (type = 'image/png', body = PNG, status = 200) => async (url) => {
+    seen.push(url);
+    return new Response(body, { status, headers: { 'content-type': type } });
+  };
+  const hash = 'a'.repeat(32);
+  assert.equal(await mod.loadAvatar(cdn(), '123456789012345678', hash), `data:image/png;base64,${PNG.toString('base64')}`);
+  assert.equal(seen.at(-1), `https://cdn.discordapp.com/avatars/123456789012345678/${hash}.png?size=64`);
+  // No custom avatar: Discord's default picture for the id.
+  await mod.loadAvatar(cdn(), '123456789012345678', null);
+  assert.match(seen.at(-1), /^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/[0-5]\.png$/);
+
+  const before = seen.length;
+  assert.equal(await mod.loadAvatar(cdn(), '12/../x', hash), null);
+  assert.equal(await mod.loadAvatar(cdn(), '1', '../../evil'), null);
+  assert.equal(seen.length, before, 'a bad id or hash never reaches the network');
+  assert.equal(await mod.loadAvatar(cdn('text/html'), '1', hash), null);
+  assert.equal(await mod.loadAvatar(cdn('image/png', Buffer.alloc(300 * 1024)), '1', hash), null);
+  assert.equal(await mod.loadAvatar(cdn('image/png', PNG, 404), '1', hash), null);
+  assert.equal(await mod.loadAvatar(async () => { throw new Error('offline'); }, '1', hash), null);
+});
+
+test('the session is refreshed every 10 minutes while signed in, and not after dispose', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const w = await fakeWorker({ '/auth/refresh': (_u, send) => send(200, { ok: true, expiresAt: nowS() + 900 }) });
+  const ws = mod.createWorkerService({}, deps(w, browser()));
+  await ws.service.login(() => {});
+  const refreshes = () => w.calls.filter(c => c.path === '/auth/refresh');
+  t.mock.timers.tick(10 * 60 * 1000);
+  for (let i = 0; i < 100 && refreshes().length < 1; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(refreshes().length, 1);
+  assert.equal(refreshes()[0].method, 'POST');
+  assert.equal(refreshes()[0].headers.authorization, 'Bearer T1');
+  await ws.dispose();
+  t.mock.timers.tick(30 * 60 * 1000);
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(refreshes().length, 1, 'no refresh after dispose');
   await w.close();
 });
 
 test('redeem errors keep contract codes', async () => {
   const w = await fakeWorker({ '/licence/redeem': (_u, send) => send(400, { ok: false, error: { code: 'E_LICENCE_INVALID', message: 'Unknown key' } }) });
-  const svc = mod.createWorkerService({}, deps(w, browser()));
+  const svc = mod.createWorkerService({}, deps(w, browser())).service;
   assert.equal((await svc.redeem('ABCD-EFGH-JKMN', 'K'.repeat(64))).error.code, 'E_TOKEN_EXPIRED');
   assert.ok(!w.calls.some(c => c.path === '/licence/redeem'), 'no request without a session');
   await svc.login(() => {});
@@ -266,7 +358,7 @@ test('redeem errors keep contract codes', async () => {
 
 test('requestLicence returns thread url', async () => {
   const w = await fakeWorker();
-  const svc = mod.createWorkerService({}, deps(w, browser()));
+  const svc = mod.createWorkerService({}, deps(w, browser())).service;
   assert.equal((await svc.requestLicence()).error.code, 'E_TOKEN_EXPIRED');
   assert.ok(!w.calls.some(c => c.path === '/tickets'), 'no request without a session');
   await svc.login(() => {});
@@ -339,6 +431,49 @@ test('flow: revoked and foreign device go to the error screen, back leads to log
     assert.deepEqual(s.error, { code, message, canRetry: false, canGoBack: true }, status);
     flow.errorBack();
     assert.equal(flow.getState().screen, 'login', status);
+  }
+});
+
+test('flow: the signed-in profile and the licence end are in the state; logout clears them', async () => {
+  const ends = nowS() + 5 * 86400;
+  const flow = await flowAfterLogin(fakeService({ status: 'active', expiresAt: ends }, {
+    login: async () => ({ ok: true, value: { user: 'tako', avatar: 'data:image/png;base64,AAAA' } }),
+  }));
+  const s = await until(flow, x => x.screen === 'preflight' && !x.busy);
+  assert.deepEqual(s.account, { name: 'tako', avatar: 'data:image/png;base64,AAAA', licenceEndsAt: ends });
+
+  // Redeeming a key puts its end next to the profile, too.
+  const f2 = await flowAfterLogin(fakeService({ status: 'none', expiresAt: null }, {
+    redeem: async () => ({ ok: true, value: { expiresInDays: 30, expiresAt: ends } }),
+  }));
+  await until(f2, x => x.screen === 'license');
+  assert.equal(f2.getState().account.licenceEndsAt, undefined, 'no licence yet');
+  await f2.redeem('ABCD-EFGH-JKMN');
+  assert.equal(f2.getState().account.licenceEndsAt, ends);
+});
+
+test('flow: a lock or a run-out licence while the game runs is shown, not a silent logout', async () => {
+  for (const [code, screen] of [
+    ['E_LICENCE_REVOKED', 'error'],
+    ['E_GUILD_MISSING', 'error'],
+    ['E_LICENCE_EXPIRED', 'license'],
+    ['E_SESSION_LOST', 'login'],
+  ]) {
+    let end;
+    const flow = await flowAfterLogin(fakeService({ status: 'active', expiresAt: nowS() + 86400 }, {
+      preflight: async () => ({ ok: true, value: undefined }),
+      waitForTarget: async () => ({ ok: true, value: undefined }),
+      launch: async onEnd => { end = onEnd; return { ok: true, value: undefined }; },
+    }));
+    await until(flow, x => x.screen === 'ready' && !x.busy);
+    await flow.launch();
+    assert.equal(flow.getState().waiting.text, 'DayZ läuft. Viel Spaß!', code);
+    end({ code, message: 'x' });
+    const s = flow.getState();
+    assert.equal(s.screen, screen, code);
+    if (screen === 'error') assert.equal(s.error.code, code);
+    if (screen === 'login') assert.equal(s.account, null, 'logout clears the profile');
+    if (screen === 'license') assert.equal(s.account.licenceEndsAt, undefined);
   }
 });
 

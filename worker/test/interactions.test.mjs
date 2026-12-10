@@ -254,6 +254,124 @@ test('/key info: unredeemed, redeemed with expiry, lifetime, unknown', async () 
   assert.match(j4.data.content, /not found/);
 });
 
+test('/key info by the last 4 characters: one match in full, several -> pick list, none -> not found', async () => {
+  const t = await setup();
+  const key = await t.redeem(BUYER, '1w');
+  await t.env.DB.prepare("INSERT INTO users (discord_id, username) VALUES (?, 'Buyer Name')").bind(BUYER).run();
+  await t.env.DB.prepare("INSERT INTO audit_log (discord_id, action, created_at) VALUES (?, 'login', ?)").bind(BUYER, t.nowS - 60).run();
+
+  const one = await t.run('key', 'info', [opt('key', STRING, `…${key.slice(-4).toLowerCase()}`)]);
+  assertEphemeral(one);
+  assert.match(one.data.content, new RegExp(`Key …${key.slice(-4)}`));
+  assert.match(one.data.content, new RegExp(`Redeemed: by <@${BUYER}>`));
+  assert.match(one.data.content, /Device bound: yes/);
+  assert.match(one.data.content, /Discord name: Buyer Name/);
+  assert.match(one.data.content, new RegExp(`Last launcher login: <t:${t.nowS - 60}:f>`));
+  assert.ok(!one.data.content.includes(key), 'never the full key');
+
+  // A second key with the same hint, written directly: the hint alone no longer decides.
+  await t.env.DB.prepare(
+    "INSERT INTO licence_keys (key_hash, key_hint, tier, created_by, created_at) VALUES ('x', ?, '1d', ?, ?)",
+  ).bind(key.slice(-4), ADMIN, t.nowS).run();
+  const two = await t.run('key', 'info', [opt('key', STRING, key.slice(-4))]);
+  assert.match(two.data.content, new RegExp(`2 keys end in …${key.slice(-4)}`));
+  assert.match(two.data.content, /1 Day, created .*unused/);
+
+  const none = await t.run('key', 'info', [opt('key', STRING, '2222')]);
+  assert.match(none.data.content, /No key ends in …2222/);
+  const bad = await t.run('key', 'info', [opt('key', STRING, 'ab')]);
+  assert.match(bad.data.content, /not a valid key/);
+});
+
+test('/key list: active by default, filters by status, user and tier, never shows a full key', async () => {
+  const t = await setup();
+  const unused = await t.newKey('1d');
+  const active = await t.redeem(BUYER, '1m');
+  const revoked = await t.redeem(OTHER, '1w');
+  await t.lic.revokeKey(t.env, { rawKey: revoked, by: ADMIN, now: t.nowS });
+
+  const def = await t.run('key', 'list', []);
+  assertEphemeral(def);
+  assert.match(def.data.content, /\*\*1 active key\*\*/);
+  assert.match(def.data.content, new RegExp(`…${active.slice(-4)}\` · 1 Month · \\*\\*active\\*\\* · <@${BUYER}> · ends <t:${t.nowS + 2592000}:R> · device bound`));
+  for (const k of [unused, active, revoked]) assert.ok(!def.data.content.includes(k));
+
+  const all = await t.run('key', 'list', [opt('status', STRING, 'all')]);
+  assert.match(all.data.content, /\*\*3 keys\*\*/);
+  assert.match(all.data.content, new RegExp(`…${unused.slice(-4)}\` · 1 Day · \\*\\*unused\\*\\* · created`));
+  assert.match(all.data.content, new RegExp(`…${revoked.slice(-4)}\` · 1 Week · \\*\\*revoked\\*\\*`));
+
+  const rev = await t.run('key', 'list', [opt('status', STRING, 'revoked')]);
+  assert.match(rev.data.content, /\*\*1 revoked key\*\*/);
+  const mine = await t.run('key', 'list', [opt('status', STRING, 'all'), opt('user', USER, BUYER)]);
+  assert.match(mine.data.content, new RegExp(`\\*\\*1 key of <@${BUYER}>\\*\\*`));
+  const tier = await t.run('key', 'list', [opt('status', STRING, 'unused'), opt('tier', STRING, '1m')]);
+  assert.match(tier.data.content, /No unused keys \(1 Month\)\./);
+  const exp = await t.run('key', 'list', [opt('status', STRING, 'expired')]);
+  assert.match(exp.data.content, /No expired keys\./);
+
+  const badStatus = await t.run('key', 'list', [opt('status', STRING, 'gone')]);
+  assert.match(badStatus.data.content, /Unknown status/);
+});
+
+test('/key list caps the reply at 15 rows and says how many there are', async () => {
+  const t = await setup();
+  await t.lic.createKeys(t.env, { tier: '1d', count: 10, createdBy: ADMIN, now: t.nowS });
+  await t.lic.createKeys(t.env, { tier: '3d', count: 10, createdBy: ADMIN, now: t.nowS });
+  const j = await t.run('key', 'list', [opt('status', STRING, 'unused')]);
+  assert.match(j.data.content, /\*\*20 unused keys\*\*, newest 15 shown/);
+  assert.equal(j.data.content.split('\n').filter(l => l.startsWith('`…')).length, 15);
+  assert.ok(j.data.content.length < 2000);
+});
+
+test('/license revoke locks the account; validate then answers revoked; already revoked and no licence', async () => {
+  const t = await setup();
+  await t.redeem(BUYER, '1m');
+  const j = await t.run('license', 'revoke', [opt('user', USER, BUYER), opt('reason', STRING, 'Abuse')]);
+  assertEphemeral(j);
+  assert.match(j.data.content, new RegExp(`License of <@${BUYER}> revoked`));
+  assert.match(j.data.content, /`\/license unrevoke`/);
+  const state = await t.lic.licenceState(t.env, { discordId: BUYER, hwid: HW, now: t.nowS });
+  assert.equal(state.status, 'revoked');
+
+  const again = await t.run('license', 'revoke', [opt('user', USER, BUYER)]);
+  assert.match(again.data.content, /already revoked/);
+  const none = await t.run('license', 'revoke', [opt('user', USER, OTHER)]);
+  assert.match(none.data.content, /has no license/);
+
+  const rows = (await t.env.DB.prepare("SELECT discord_id, meta FROM audit_log WHERE action = 'admin_licence_revoke'").all()).results;
+  assert.equal(rows.length, 1, 'only the call that changed state is audited');
+  assert.equal(rows[0].discord_id, ADMIN);
+  assert.deepEqual(JSON.parse(rows[0].meta), { discord_id: BUYER, reason: 'Abuse' });
+});
+
+test('KEY_PEPPER: new keys are stored as HMAC, older SHA-256 keys still redeem, revoke and show', async () => {
+  const t = await setup();
+  const { sha256hex } = await loadModule('src/lib/crypto.ts');
+  const legacy = await t.newKey('1w');                 // created before the pepper existed
+  t.env.KEY_PEPPER = 'p'.repeat(32);
+  const peppered = await t.newKey('1d');
+
+  const hashOf = async (k) => (await t.env.DB.prepare('SELECT key_hash FROM licence_keys WHERE key_hint = ?')
+    .bind(k.slice(-4)).first()).key_hash;
+  assert.equal(await hashOf(legacy), await sha256hex(legacy));
+  assert.notEqual(await hashOf(peppered), await sha256hex(peppered), 'a dump cannot be checked with plain SHA-256');
+
+  const info = await t.run('key', 'info', [opt('key', STRING, peppered)]);
+  assert.match(info.data.content, /1 Day/);
+  const r1 = await t.lic.redeemKey(t.env, { discordId: BUYER, rawKey: legacy, hwid: HW, now: t.nowS });
+  assert.equal(r1.ok, true);
+  const r2 = await t.lic.redeemKey(t.env, { discordId: BUYER, rawKey: peppered, hwid: HW, now: t.nowS });
+  assert.equal(r2.ok, true);
+  assert.equal(await t.count('licence_keys'), 2);
+  const consumed = (await t.env.DB.prepare('SELECT COUNT(*) AS n FROM licence_keys WHERE redeemed_by = ?').bind(BUYER).first()).n;
+  assert.equal(consumed, 2);
+
+  // Another pepper finds neither: the secret is part of the key's identity.
+  t.env.KEY_PEPPER = 'q'.repeat(32);
+  assert.equal(await t.lic.keyInfo(t.env, peppered, t.nowS), null);
+});
+
 // ---- /key revoke, /license unrevoke -------------------------------------------------------
 
 test('/key revoke on a redeemed key revokes the licence of <@id>; /license unrevoke lifts it', async () => {
@@ -356,6 +474,10 @@ test('/license info: no license -> has no license; with license: tier, expiry, d
   assert.match(k.data.content, /Device bound: yes/);
   assert.match(k.data.content, /Device changes.*: 0/);
 
+  assert.match(k.data.content, /Last launcher login: never/);
+  assert.match(k.data.content, /Signed in right now: no/);
+  assert.match(k.data.content, /Keys redeemed: `…[A-Z0-9]{4}` 1 Week/);
+
   await t.redeem(OTHER, 'lifetime');
   const l = await t.run('license', 'info', [opt('user', USER, OTHER)]);
   assert.match(l.data.content, /Expires: never/);
@@ -438,12 +560,16 @@ test('commands.json: key and license, admin-only defaults, tier choices match TI
   }
   const sub = (cmd, name) => commands.find(c => c.name === cmd).options.find(s => s.name === name);
   const shape = (cmd, name) => sub(cmd, name).options.map(o => [o.name, o.type, !!o.required]);
-  assert.deepEqual(commands.find(c => c.name === 'key').options.map(s => s.name), ['create', 'info', 'revoke']);
-  assert.deepEqual(commands.find(c => c.name === 'license').options.map(s => s.name), ['info', 'reset-device', 'unrevoke']);
+  assert.deepEqual(commands.find(c => c.name === 'key').options.map(s => s.name), ['create', 'list', 'info', 'revoke']);
+  assert.deepEqual(commands.find(c => c.name === 'license').options.map(s => s.name), ['info', 'revoke', 'reset-device', 'unrevoke']);
   assert.deepEqual(shape('key', 'create'), [['tier', STRING, true], ['count', INTEGER, false], ['note', STRING, false]]);
+  assert.deepEqual(shape('key', 'list'), [['status', STRING, false], ['user', USER, false], ['tier', STRING, false]]);
+  assert.deepEqual(sub('key', 'list').options[0].choices.map(c => c.value), ['active', 'unused', 'expired', 'revoked', 'all']);
+  assert.deepEqual(sub('key', 'list').options[2].choices, Object.entries(TIERS).map(([value, t]) => ({ name: t.label, value })));
   assert.deepEqual(shape('key', 'info'), [['key', STRING, true]]);
   assert.deepEqual(shape('key', 'revoke'), [['key', STRING, true], ['reason', STRING, false]]);
   assert.deepEqual(shape('license', 'info'), [['user', USER, true]]);
+  assert.deepEqual(shape('license', 'revoke'), [['user', USER, true], ['reason', STRING, false]]);
   assert.deepEqual(shape('license', 'reset-device'), [['user', USER, true], ['force', BOOLEAN, false]]);
   assert.deepEqual(shape('license', 'unrevoke'), [['user', USER, true]]);
   const create = sub('key', 'create').options;

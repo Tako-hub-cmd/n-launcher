@@ -126,7 +126,8 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
       ok: true,
       sessionToken,
       expiresAt,
-      user: { id: discordUser.id, username },
+      // avatar: Discord's avatar hash (or null); the launcher loads the picture from Discord's CDN.
+      user: { id: discordUser.id, username, avatar: discordUser.avatar ?? null },
       member,
       inviteUrl: `https://discord.gg/${env.DISCORD_INVITE}`,
     });

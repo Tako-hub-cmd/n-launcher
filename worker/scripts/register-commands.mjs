@@ -1,5 +1,6 @@
 // Registers /key and /license (worker/commands.json) as guild commands of the Discord app.
-// Registering replaces the guild's command list, so the old /lizenz disappears with it.
+// Registering replaces the guild's command list, so the old /lizenz disappears with it, and
+// clears the app's global commands, which only the old bot answered.
 //
 //   node worker/scripts/register-commands.mjs [--env prod] [--ids-only]
 //
@@ -130,6 +131,14 @@ export async function run({
   const registered = await api('PUT', `/applications/${appId}/guilds/${guildId}/commands`, commands);
   const names = (Array.isArray(registered) ? registered : []).map((c) => `/${c.name}`);
   log(`${names.length} Befehle auf Server ${guildId} registriert: ${names.join(', ')}`);
+
+  // Global commands are left over from the old bot (e.g. /ban, /ping): the Worker answers none
+  // of them, yet Discord keeps showing them on every server. All commands live in the guild list.
+  const global = await api('GET', `/applications/${appId}/commands`);
+  if (Array.isArray(global) && global.length > 0) {
+    await api('PUT', `/applications/${appId}/commands`, []);
+    log(`${global.length} alte globale Befehle entfernt: ${global.map((c) => `/${c.name}`).join(', ')}`);
+  }
   log(`DISCORD_PUBLIC_KEY (verify_key) = "${app.verify_key}"`);
 }
 

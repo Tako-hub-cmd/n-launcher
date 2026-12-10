@@ -70,38 +70,89 @@ function expiryText(days: number | null): string {
   return `Lizenz läuft noch ${days} ${days === 1 ? 'Tag' : 'Tage'}, bis ${dateFmt.format(until)}.`;
 }
 
-// ── Expiry banner ─────────────────────────────────────────────────────────────
+// ── Account (title bar) ───────────────────────────────────────────────────────
 
-let expiryBanner: HTMLDivElement | null = null;
+const dateTimeFmt = new Intl.DateTimeFormat('de-DE', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-function getOrCreateBanner(): HTMLDivElement {
-  if (!expiryBanner) {
-    expiryBanner = document.createElement('div');
-    expiryBanner.className = 'expiry-banner';
-    document.querySelector('.frame')?.prepend(expiryBanner);
-  }
-  return expiryBanner;
+/** Remaining runtime as a short label plus how loudly to show it. */
+function licenceLabel(endsAt: number | null, nowS = Math.floor(Date.now() / 1000)): { text: string; level: string } {
+  if (endsAt === null) return { text: 'Lifetime', level: 'lifetime' };
+  const left = endsAt - nowS;
+  if (left <= 0) return { text: 'Abgelaufen', level: 'urgent' };
+  if (left <= 3600) return { text: `< 1 Std.`, level: 'urgent' };
+  if (left <= 86_400) return { text: `${Math.ceil(left / 3600)} Std.`, level: 'warn' };
+  if (left <= 2 * 86_400) return { text: `${Math.ceil(left / 3600)} Std.`, level: 'ok' };
+  const days = Math.ceil(left / 86_400);
+  return { text: `${days} Tage`, level: 'ok' };
 }
 
-function renderExpiryBanner(days: number | null): void {
-  // null = lifetime: nothing ever runs out.
-  if (days === null || days <= 0) {
-    if (expiryBanner) expiryBanner.hidden = true;
+let shownAvatar: string | null | undefined;
+
+function renderAccount(s: AppState): void {
+  const box = $('account');
+  const a = s.account;
+  box.hidden = !a;
+  if (!a) { shownAvatar = undefined; return; }
+
+  $('account-name').textContent = a.name;
+  box.title = `Angemeldet als ${a.name}`;
+  // Rebuild the picture only when it changed, so it does not flicker on every state update.
+  if (shownAvatar !== a.avatar || !$('account-avatar').firstChild) {
+    shownAvatar = a.avatar;
+    const holder = $('account-avatar');
+    if (a.avatar?.startsWith('data:image/png;base64,')) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = a.avatar;
+      img.addEventListener('error', () => { holder.replaceChildren(initial(a.name)); }, { once: true });
+      holder.replaceChildren(img);
+    } else {
+      holder.replaceChildren(initial(a.name));
+    }
+  }
+
+  const pill = $('licence-pill');
+  if (a.licenceEndsAt === undefined) {
+    pill.hidden = true;
     return;
   }
-  const hours = days * 24;
-  if (hours > 24) {
-    if (expiryBanner) expiryBanner.hidden = true;
-    return;
-  }
-  const banner = getOrCreateBanner();
-  banner.hidden = false;
-  if (hours <= 1) {
-    banner.dataset.urgent = 'true';
-    banner.textContent = `Lizenz läuft in weniger als 1 Stunde ab!`;
-  } else {
-    delete banner.dataset.urgent;
-    banner.textContent = `Lizenz läuft in ${Math.ceil(hours)} Stunden ab.`;
+  const { text, level } = licenceLabel(a.licenceEndsAt);
+  pill.hidden = false;
+  pill.dataset.level = level;
+  pill.textContent = `Lizenz · ${text}`;
+  pill.title = a.licenceEndsAt === null
+    ? 'Lizenz ohne Ablaufdatum'
+    : `Lizenz läuft bis ${dateTimeFmt.format(new Date(a.licenceEndsAt * 1000))}`;
+}
+
+function initial(name: string): Text {
+  return document.createTextNode(([...name.trim()][0] ?? '?').toUpperCase());
+}
+
+// ── Step rail ─────────────────────────────────────────────────────────────────
+
+const STEP_OF: Partial<Record<ScreenName, number>> = {
+  login: 0, guild: 1, license: 2, preflight: 3, download: 4, ready: 4, waiting: 4,
+};
+let lastStep = 0;
+
+function renderSteps(s: AppState): void {
+  // The error screen keeps the step it interrupted; splash shows the rail empty.
+  const step = s.screen === 'error' ? lastStep : STEP_OF[s.screen];
+  if (step !== undefined) lastStep = step;
+  const rail = $('rail');
+  rail.toggleAttribute('data-hidden', s.screen === 'splash');
+  for (const li of $('steps').querySelectorAll<HTMLLIElement>('.step')) {
+    const i = Number(li.dataset.step);
+    const state = step === undefined || i > step ? 'todo' : i < step ? 'done' : 'current';
+    if (li.dataset.state !== state) {
+      li.dataset.state = state;
+      const dot = li.querySelector('.step-dot');
+      dot?.replaceChildren(...(state === 'done' ? [icon('M5 12.5l4.5 4.5L19 7', 3.2)] : []));
+    }
+    li.toggleAttribute('data-failed', state === 'current' && s.screen === 'error');
+    if (state === 'current') li.setAttribute('aria-current', 'step');
+    else li.removeAttribute('aria-current');
   }
 }
 
@@ -255,7 +306,9 @@ function render(s: AppState): void {
   $('ready-expiry').textContent = expiryText(s.ready.expiresInDays);
   $<HTMLButtonElement>('btn-launch').disabled = s.busy;
   $('btn-launch-label').textContent = visibleBusy && s.screen === 'ready' ? 'Wird gestartet…' : 'Starten';
-  renderExpiryBanner(s.ready.expiresInDays);
+
+  renderAccount(s);
+  renderSteps(s);
 
   // Error
   if (s.error) {
@@ -362,6 +415,8 @@ async function main(): Promise<void> {
   wire();
   bridge.onState(render);
   render(await bridge.getState());
+  // The remaining runtime in the title bar counts down without a state change.
+  setInterval(() => { if (currentState) renderAccount(currentState); }, 60_000);
 }
 
 void main();
