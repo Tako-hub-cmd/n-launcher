@@ -4,7 +4,7 @@ import { CHECK_DEFS } from '../types';
 
 vi.mock('electron', () => ({ app: { isPackaged: false } }));
 
-import { Flow } from '../main/flow';
+import { Flow, PREFLIGHT_MIN_MS } from '../main/flow';
 import { devSamples } from '../mock/scenario';
 
 // ── Minimal service: every step resolves immediately ─────────────────────────
@@ -75,7 +75,7 @@ describe('Flow e2e', () => {
 
     void flow.redeem('ABCD-ABCD-ABCD');
     await waitForScreen(flow, 'ready');
-    // preflight (450 ms timer) → download (500 ms timer) → ready
+    // preflight (at least PREFLIGHT_MIN_MS on screen) → download (500 ms timer) → ready
 
     const loginArrived = waitForScreen(flow, 'login');
     void flow.launch();
@@ -119,6 +119,42 @@ describe('Flow e2e', () => {
 
     expect(flow.getState().screen).toBe('error');
     expect(flow.getState().error?.code).toBe('E_TARGET_TIMEOUT');
+  });
+
+  it('preflight stays on screen long enough to be seen, then the download starts', async () => {
+    const flow = new Flow(fastService, false, 'success', devSamples);
+    await flow.start();
+    void flow.login();
+    await waitForScreen(flow, 'license');
+    const started = Date.now();
+    void flow.redeem('ABCD-ABCD-ABCD');
+    await waitForScreen(flow, 'preflight');
+    await waitForScreen(flow, 'download');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(PREFLIGHT_MIN_MS - 20);
+  });
+
+  it('download not on the server: plain message, logged by code, back leads to the start button', async () => {
+    const logged: unknown[] = [];
+    const missing: LauncherService = {
+      ...fastService,
+      async download() {
+        return { ok: false, error: { code: 'E_NOT_FOUND', message: 'Unerwartete Antwort vom Server.' } };
+      },
+    };
+    const flow = new Flow(missing, false, 'success', devSamples, (level, msg, fields) => logged.push({ level, msg, fields }));
+    await flow.start();
+    void flow.login();
+    await waitForScreen(flow, 'license');
+    void flow.redeem('ABCD-ABCD-ABCD');
+    await waitForScreen(flow, 'error');
+    const err = flow.getState().error;
+    expect(flow.getState().screen).toBe('error');
+    expect(err?.code).toBe('E_NOT_FOUND');
+    expect(err?.message).toMatch(/gerade nicht verfügbar/);
+    expect(logged).toContainEqual({ level: 'error', msg: 'fehler angezeigt', fields: { code: 'E_NOT_FOUND', from: 'download' } });
+
+    flow.errorBack();
+    expect(flow.getState().screen).toBe('ready');
   });
 
   it('launch service returns error → error screen, no crash', async () => {

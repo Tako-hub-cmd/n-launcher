@@ -65,8 +65,24 @@ function bytes(n: number): string {
   return `${Math.round(n / 1e3)} KB`;
 }
 
-function expiryText(days: number | null): string {
-  if (days === null) return 'Lizenz: unbegrenzt.';
+/**
+ * Remaining runtime on the ready screen. With the exact end (from the title bar's source) it
+ * matches the badge: under two days in hours with the time of day, otherwise in days.
+ * Without it, falls back to the rounded day count.
+ */
+function expiryText(days: number | null, endsAt?: number | null, nowS = Math.floor(Date.now() / 1000)): string {
+  if (days === null || endsAt === null) return 'Lizenz: unbegrenzt.';
+  if (typeof endsAt === 'number') {
+    const left = endsAt - nowS;
+    if (left <= 0) return '';
+    const until = new Date(endsAt * 1000);
+    if (left <= 2 * 86_400) {
+      const hours = Math.max(1, Math.ceil(left / 3600));
+      return `Lizenz läuft noch ${hours} ${hours === 1 ? 'Stunde' : 'Stunden'}, bis ${dateTimeFmt.format(until)} Uhr.`;
+    }
+    const d = Math.ceil(left / 86_400);
+    return `Lizenz läuft noch ${d} Tage, bis ${dateFmt.format(until)}.`;
+  }
   if (days <= 0) return '';
   const until = new Date(Date.now() + days * 86_400_000);
   return `Lizenz läuft noch ${days} ${days === 1 ? 'Tag' : 'Tage'}, bis ${dateFmt.format(until)}.`;
@@ -305,7 +321,7 @@ function render(s: AppState): void {
 
   // Ready
   $('ready-text').textContent = s.ready.text;
-  $('ready-expiry').textContent = expiryText(s.ready.expiresInDays);
+  $('ready-expiry').textContent = expiryText(s.ready.expiresInDays, s.account?.licenceEndsAt);
   $<HTMLButtonElement>('btn-launch').disabled = s.busy;
   $('btn-launch-label').textContent = visibleBusy && s.screen === 'ready' ? 'Wird gestartet…' : 'Starten';
 

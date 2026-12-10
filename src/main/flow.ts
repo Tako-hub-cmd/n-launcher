@@ -24,6 +24,22 @@ function withTimeout<T>(p: Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
+// The preflight runs in well under a second; without a floor it only flickers past.
+// The screen stays at least PREFLIGHT_MIN_MS in total and shows its result for PREFLIGHT_RESULT_MS.
+export const PREFLIGHT_MIN_MS = 1500;
+export const PREFLIGHT_RESULT_MS = 700;
+
+/** Error log hook: main.ts passes the file logger; Flow itself stays free of Electron. */
+export type FlowLog = (level: 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
+
+/** A missing file on the server means "not available right now", not a broken answer. */
+function downloadError(e: ServiceError): ServiceError {
+  if (e.code === 'E_NOT_FOUND') {
+    return { code: e.code, message: 'Der Download ist auf dem Server gerade nicht verfügbar. Versuche es später erneut.' };
+  }
+  return e;
+}
+
 const LICENCE_TEXT = {
   none: 'Gib deinen Lizenzschlüssel ein.',
   expired: 'Deine Lizenz ist abgelaufen. Löse einen neuen Schlüssel ein.',
@@ -76,6 +92,7 @@ export class Flow {
     devEnabled: boolean,
     scenario: ScenarioName,
     private readonly samples: DevSamples | null = null,
+    private readonly log: FlowLog = () => {},
   ) {
     this.state = initialState(devEnabled, scenario);
   }
@@ -334,6 +351,7 @@ export class Flow {
 
   private async runPreflight(resumeFrom?: CheckId): Promise<void> {
     const t = this.cancel();
+    const startedAt = Date.now();
     const checks = pendingChecks();
     this.set({ busy: true, screen: 'preflight', preflight: { text: 'Dein System wird geprüft…', checks, failed: false } });
     let r;
@@ -351,6 +369,7 @@ export class Flow {
     if (!r.ok) {
       const failedCheck = this.state.preflight.checks.find(c => c.status === 'fail');
       this.lastFailedCheckId = failedCheck?.id;
+      this.log('warn', 'vorprüfung fehlgeschlagen', { code: r.error.code, check: failedCheck?.id });
       this.set({
         busy: false,
         preflight: { ...this.state.preflight, failed: true, text: `${r.error.code} · ${r.error.message}` },
@@ -359,9 +378,10 @@ export class Flow {
     }
     this.lastFailedCheckId = undefined;
     this.set({ busy: false, preflight: { ...this.state.preflight, text: preflightSummary(this.state.preflight.checks) } });
+    const hold = Math.max(PREFLIGHT_RESULT_MS, PREFLIGHT_MIN_MS - (Date.now() - startedAt));
     setTimeout(() => {
       if (this.alive(t)) void this.runDownload();
-    }, 450);
+    }, hold);
   }
 
   private runDownload(awaitReady = false): Promise<void> {
@@ -388,13 +408,14 @@ export class Flow {
         resolveOuter();
         if (!this.alive(t)) return; // navigated away — expected abort
         this.set({ busy: false });
-        this.showError(E_TIMEOUT, () => void this.runDownload(), () => void this.runPreflight());
+        this.showError(E_TIMEOUT, () => void this.runDownload(), () => this.toReady());
         return;
       }
       if (!this.alive(t)) { resolveOuter(); return; }
       if (!r.ok) {
         resolveOuter();
-        this.showError(r.error, () => void this.runDownload(), () => void this.runPreflight());
+        // Back leads to the start button, not straight into another download of the same thing.
+        this.showError(downloadError(r.error), () => void this.runDownload(), () => this.toReady());
         return;
       }
       if (!awaitReady) resolveOuter();
@@ -424,9 +445,7 @@ export class Flow {
     const t = this.cancel();
     const abort = new AbortController();
     this.abort = abort;
-    const backToReady = () => {
-      this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
-    };
+    const backToReady = () => this.toReady();
 
     // Phase 1: waitForTarget — up to 10 minutes; shown on 'waiting' screen.
     this.set({ busy: true, screen: 'waiting', waiting: { text: 'Starte DayZ und tritt einem Server bei.' } });
@@ -516,6 +535,8 @@ export class Flow {
    * All callers pass their retry action; this method decides whether to expose it.
    */
   private showError(e: ServiceError, retry: (() => void) | null, back: (() => void) | null): void {
+    // Code and screen only: the message is our own text, the server's details never reach the log.
+    this.log('error', 'fehler angezeigt', { code: e.code, from: this.state.screen });
     const canRetry = !!retry && RETRYABLE_ERRORS.includes(e.code);
     this.onErrorRetry = canRetry ? retry : null;
     this.onErrorBack = back;
@@ -524,6 +545,12 @@ export class Flow {
       screen: 'error',
       error: { code: e.code, message: e.message, canRetry, canGoBack: !!back },
     });
+  }
+
+  /** The start screen; a start from here downloads again when nothing is ready yet. */
+  private toReady(): void {
+    this.cancel();
+    this.set({ busy: false, screen: 'ready', ready: { ...this.state.ready, text: '' } });
   }
 
   private toLicense(text = LICENCE_TEXT.none): void {

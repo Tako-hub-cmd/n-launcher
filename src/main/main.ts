@@ -198,7 +198,7 @@ app.whenReady().then(() => {
   const { service, dispose: disposeService, resume } = createService(win);
   // After sleep: renew the session at once and give the payload a fresh heartbeat window.
   powerMonitor.on('resume', resume);
-  const flow = new Flow(service, isDev, getScenario(), isDev ? devSamples : null);
+  const flow = new Flow(service, isDev, getScenario(), isDev ? devSamples : null, log);
   const disposeIpc = registerIpc(win, flow, indexUrl, isDev ? setScenario : null);
 
   win.webContents.once('did-finish-load', () => void flow.start());
